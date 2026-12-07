@@ -369,9 +369,12 @@ function Assert-PostUpdateEntry {
                 $Entry.Before.DelayedAutoState.Name -ne 'DelayedAutoStart') { throw 'Invalid service restore entry.' }
         }
         'Task' {
-            if ($Entry.Name -notin @($TaskTargets | ForEach-Object Name) -or
+            # Older journals retain the two account-picture entries even when
+            # their failed attempts were rolled back. Keep those journals valid.
+            $restoreTargets = @($TaskTargets) + @($LegacyRestoreTaskTargets)
+            if ($Entry.Name -notin @($restoreTargets | ForEach-Object Name) -or
                 $Entry.Before.Name -ne $Entry.Name -or
-                @($TaskTargets | Where-Object { $_.Path -eq $Entry.Before.Path -and $_.Name -eq $Entry.Name }).Count -ne 1) { throw 'Invalid task restore entry.' }
+                @($restoreTargets | Where-Object { $_.Path -eq $Entry.Before.Path -and $_.Name -eq $Entry.Name }).Count -ne 1) { throw 'Invalid task restore entry.' }
         }
         'Registry' {
             if ($Entry.Name -ne $Entry.Before.Name -or @($RegistryTargets | Where-Object { $_.Path -eq $Entry.Before.Path -and $_.Name -eq $Entry.Before.Name }).Count -ne 1) {
@@ -832,6 +835,244 @@ function Invoke-Diagnose {
     Write-Host ''
     Write-Host 'This diagnosis does not call nvidia-smi and does not poll the GPU.' -ForegroundColor DarkGray
 }
+
+
+# ============================================================================
+# ADD-ONLY APPENDIX (2026-11-05): user-approved background-service cleanup.
+# All lines of the original G15-Precision-Debloat(7).ps1 are preserved verbatim.
+# Added before the existing entry point so -Preview, -Apply, -Diagnose,
+# -RestoreLatest and -RestoreFrom use the ORIGINAL journal/rollback engine.
+# The original NVIDIA-related configuration and reporting is untouched.
+# The original Office background task targets are already present (no repeats).
+# The original protected WindowsAI / UsageAndQualityInsights tasks remain
+# report-only; this appendix does not bypass task-protection mechanisms.
+# Intel HDCP (cplspcon) and Office Click-to-Run are NOT added or modified.
+# ============================================================================
+
+# NoImaging: disable Windows Image Acquisition for scanner/image-import workflows.
+$appendWia = [pscustomobject]@{
+    Name = 'StiSvc'
+    StartupType = 'Disabled'
+    Reason = 'Optional Windows Image Acquisition: scanning and some camera import will be unavailable.'
+}
+$AllServiceTargets += $appendWia
+$ServiceTargets += $appendWia
+
+# QuietTasks, except NVIDIA: only the non-protected speech download task
+# not already covered by the original script. Office tasks are already covered.
+$TaskTargets += [pscustomobject]@{
+    Path = '\Microsoft\Windows\Speech\'
+    Name = 'SpeechModelDownloadTask'
+    Reason = 'Suppress automatic Windows speech-model downloads; on-demand speech features may need manual repair.'
+}
+
+# NoNotifications: block toast notification UI and disable per-user WNS template.
+# Existing WpnUserService_<suffix> instances may continue until sign-out/reboot.
+# Security prompts, UAC, alarms and app-native alerts can still appear.
+$RegistryTargets += @(
+    [pscustomobject]@{
+        Path='HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications'
+        Name='ToastEnabled'; Type='DWord'; Value=0; Editions='All'; MinBuild=0
+        Reason='Suppress toast notifications for the current Windows account.'
+    },
+    [pscustomobject]@{
+        Path='HKCU:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\PushNotifications'
+        Name='NoToastApplicationNotification'; Type='DWord'; Value=1; Editions='All'; MinBuild=0
+        Reason='Turn off Windows app toast notifications by user policy.'
+    },
+    [pscustomobject]@{
+        Path='HKLM:\SYSTEM\CurrentControlSet\Services\WpnUserService'
+        Name='Start'; Type='DWord'; Value=4; Editions='All'; MinBuild=0
+        Reason='Disable Windows per-user push-notification service template; sign out or reboot.'
+    }
+)
+
+# END ADD-ONLY APPENDIX
+
+# ============================================================================
+# AUDIT-BASED ADDITIONS v1.4.0-audit - 2026-11-11
+# Source ZIP: 20261111-035420-867-570843c6.zip, captured 2026-11-11 03:54 UTC.
+# All original script lines and targets are retained. This appendix adds ONLY
+# 3 services, 7 tasks and 1 registry value in response to the findings below.
+# CSV row references count the header as row 1.
+# No Appx/Win32 uninstall: the ZIP contains no installed-application inventory.
+# No generic Edge, advertising, Game DVR, Widgets or background-app tweaks.
+# No deletion of user files, app data, Windows components or driver files.
+# All added changes use the existing schema-2 backup/verification/restore engine.
+#
+# Evidence and consequences:
+# - Services.csv rows 236/237/249: three print/scan helpers are Manual/Stopped.
+#   Spooler and PrintNotify are Disabled/Stopped (rows 91/92); StiSvc is still
+#   Auto/Running (row 46), already targeted by the ORIGINAL appendix. Add the
+#   related helpers to prevent their on-demand activation under this no-print /
+#   no-scan configuration. No claim of a current CPU saving from stopped services.
+# - Scheduled-Tasks.csv rows 194/195: both Printing tasks are enabled despite
+#   Spooler being disabled. Disable optional printer provisioning/cleanup tasks.
+# - Scheduled-Tasks.csv rows 215/216: both account-picture update tasks enabled.
+#   Disable automatic account-picture refresh; existing picture is not deleted.
+# - Scheduled-Tasks.csv row 228 / Details: PowerGridForecastTask enabled and ran
+#   successfully at 03:39:50 on audit day. Disable this optional forecast refresh;
+#   grid-carbon-aware scheduling may lose fresh forecasts. Local power plans,
+#   Windows Update installation and its security update tasks remain untouched.
+# - Services.csv row 114: SysMain Disabled/Stopped, while Scheduled-Tasks.csv
+#   rows 232/233 show its resource-priority sync and working-set swap assessment
+#   tasks enabled. Disable these remaining tasks in line with existing choice;
+#   their assessment/optimization work will no longer run. No pagefile changes.
+# - Services.csv row 5: cbdhsvc_10bb7c Auto/Running. Disable the stable cbdhsvc
+#   per-user service TEMPLATE (Start=4), not the audit's session-specific suffix.
+#   Win+V clipboard history/cloud clipboard features become unavailable. Normal
+#   copy/paste is expected to remain; verify after reboot in your normal apps.
+#   Existing instances may remain alive until sign-out/reboot. Prior Start value
+#   is journaled; restore then sign out/reboot to recreate enabled instances.
+#   Microsoft reference for template disabling:
+#   https://learn.microsoft.com/windows/application-management/per-user-services-in-windows
+#
+# Findings deliberately left without a new mutation:
+# - CrossDeviceResume PID 5648 (Running-Processes.csv row 69), 63.1 MB, sampled
+#   CPU delta=0: observed, but its Resume preference is NOT in Policies.csv.
+#   No speculative policy or protected SystemApps executable removal is added.
+# - SearchHost -> WebView2 parent chain (Process-Paths.csv): WebView2 presence
+#   does not establish that Edge browser background mode or Widgets is enabled.
+# - Startup-Programs.csv contains only Realtek audio and SecurityHealth entries.
+# - Power-Requests.txt and Power-WakeTimers.txt show no active blockers/timers.
+# - CPU sample is 15 seconds, not a battery/energy benchmark. No promised gains.
+# ============================================================================
+
+$ScriptVersion = '1.4.0-audit'
+
+$AuditServiceAdditions = @(
+    [pscustomobject]@{
+        Name='PrintDeviceConfigurationService'; StartupType='Disabled'
+        Reason='Audit Services.csv row 236: Manual/Stopped printer configuration helper; Spooler already Disabled (row 91). Prevent on-demand printer configuration under existing no-print setup.'
+    },
+    [pscustomobject]@{
+        Name='PrintScanBrokerService'; StartupType='Disabled'
+        Reason='Audit Services.csv row 237: Manual/Stopped print/scan broker; printing already disabled and original script targets WIA. Print/scan brokering becomes unavailable.'
+    },
+    [pscustomobject]@{
+        Name='WiaRpc'; StartupType='Disabled'
+        Reason='Audit Services.csv row 249: Manual/Stopped still-image acquisition events helper; original script already disables StiSvc. Scanner/import event support becomes unavailable.'
+    }
+)
+$AllServiceTargets += $AuditServiceAdditions
+$ServiceTargets += $AuditServiceAdditions
+
+$TaskTargets += @(
+    [pscustomobject]@{
+        Path='\Microsoft\Windows\Printing\'; Name='EduPrintProv'
+        Reason='Audit Scheduled-Tasks.csv row 194: enabled printer provisioning task despite disabled Spooler. Disable automatic education printer provisioning.'
+    },
+    [pscustomobject]@{
+        Path='\Microsoft\Windows\Printing\'; Name='PrinterCleanupTask'
+        Reason='Audit Scheduled-Tasks.csv row 195: enabled printer cleanup task despite disabled Spooler. Automatic printer cleanup will no longer run.'
+    },
+    [pscustomobject]@{
+        Path='\Microsoft\Windows\Shell\'; Name='UpdateUserPictureTask'
+        Reason='Audit Scheduled-Tasks.csv row 215: enabled optional account-picture refresh task. Automatic account-picture refresh unavailable; existing picture retained.'
+    },
+    [pscustomobject]@{
+        Path='\Microsoft\Windows\Shell\'; Name='UpdateUserPictureTaskContained'
+        Reason='Audit Scheduled-Tasks.csv row 216: enabled contained account-picture refresh task. Automatic account-picture refresh unavailable; existing picture retained.'
+    },
+    [pscustomobject]@{
+        Path='\Microsoft\Windows\Sustainability\'; Name='PowerGridForecastTask'
+        Reason='Audit Scheduled-Tasks.csv row 228: enabled, last successful run 03:39:50 on audit day. Stop optional grid-forecast refresh; carbon-aware scheduling may lose current forecast data.'
+    },
+    [pscustomobject]@{
+        Path='\Microsoft\Windows\Sysmain\'; Name='ResPriStaticDbSync'
+        Reason='Audit Scheduled-Tasks.csv row 232: enabled resource-priority database sync while SysMain is already disabled (Services.csv row 114). This optional optimization/sync task will no longer run.'
+    },
+    [pscustomobject]@{
+        Path='\Microsoft\Windows\Sysmain\'; Name='WsSwapAssessmentTask'
+        Reason='Audit Scheduled-Tasks.csv row 233: enabled working-set swap assessment while SysMain is already disabled. Stop this assessment; pagefile and memory-management settings unchanged.'
+    }
+)
+
+$RegistryTargets += [pscustomobject]@{
+    Path='HKLM:\SYSTEM\CurrentControlSet\Services\cbdhsvc'
+    Name='Start'; Type='DWord'; Value=4; Editions='All'; MinBuild=0
+    Reason='Audit Services.csv row 5: clipboard user service cbdhsvc_10bb7c Auto/Running. Disable its template; sign out/reboot. Win+V history/cloud clipboard unavailable; verify normal copy/paste in your apps.'
+}
+
+# END AUDIT-BASED ADDITIONS
+
+# ============================================================================
+# AUDIT-BASED ADDITIONS v1.4.1-audit - 2026-11-13
+# Source: 20261113-065652-455-131f647f.zip, captured 06:56:52 UTC.
+# Every line and target from G15-Precision-Debloat(10).ps1 is preserved.
+# Only TWO scheduled-task targets are added; no service or registry additions.
+#
+# Evidence (CSV header is row 1):
+# - Services.csv row 128: PushToInstall is Disabled/Stopped, matching the
+#   existing script's service target. This service is not re-enabled here.
+# - Scheduled-Tasks.csv rows 197/198: LoginCheck and Registration are enabled.
+#   Both were disabled in the 2026-11-11 audit, and are now enabled again.
+# - Scheduled-Tasks-Details.csv rows 197/198: each calls sc.exe to start
+#   pushtoinstall with its login/registration argument. Last runs were
+#   05:39:29 and 06:49:18 on 2026-11-13, each with LastTaskResult=1058.
+#   Disable these launch attempts in line with existing remote-install opt-out.
+#   Remote Microsoft Store push-install checks/registration will not run;
+#   ordinary local Store/App Installer update tasks are unchanged.
+#
+# Review findings requiring NO additional target:
+# - StiSvc is still Auto/Running; three prior print/scan helper targets remain
+#   Manual/Stopped. Seven tasks added in v1.4.0 are still enabled. All are
+#   already handled by existing targets; no duplicates or forced ACL bypass.
+# - Clipboard user service cbdhsvc_1118ea is Auto/Running. Its stable template
+#   is already targeted; do not hard-code the new session-specific suffix.
+#   Policies.csv does not capture template Start, so it cannot establish
+#   whether that template setting has been applied. Sign out/reboot to verify.
+# - No optional startup additions: still only Realtek audio and SecurityHealth.
+# - No active power requests/wake timers. No power-plan changes justified.
+# - No app inventory in this ZIP, so no app uninstall targets are introduced.
+# - A newly listed PlutonQcService is not grounds for disabling hardware/
+#   security services. Protected and core Windows components remain unchanged.
+#
+# The existing per-target journal, verification, independent rollback and
+# RestoreLatest/RestoreFrom logic handles these exact additional task pairs.
+# ============================================================================
+
+$ScriptVersion = '1.4.1-audit'
+$TaskTargets += @(
+    [pscustomobject]@{
+        Path='\Microsoft\Windows\PushToInstall\'
+        Name='LoginCheck'
+        Reason='2026-11-13 audit Scheduled-Tasks.csv row 197: enabled; sc.exe start pushtoinstall login last returned 1058 at 05:39:29. Service already Disabled/Stopped (Services.csv row 128); stop this remote-install service launch attempt.'
+    },
+    [pscustomobject]@{
+        Path='\Microsoft\Windows\PushToInstall\'
+        Name='Registration'
+        Reason='2026-11-13 audit Scheduled-Tasks.csv row 198: enabled; sc.exe start pushtoinstall registration last returned 1058 at 06:49:18. Service already Disabled/Stopped (Services.csv row 128); stop this remote-install registration launch attempt.'
+    }
+)
+
+# END 2026-11-13 AUDIT ADDITIONS
+
+
+# ============================================================================
+# v1.4.2-audit: user-reported Access denied on 2026-11-13 Apply.
+# UpdateUserPictureTask and UpdateUserPictureTaskContained failed independently;
+# that run retained all other successful debloating. They are now report-only,
+# with no further disabling attempts. All other targets/settings are preserved.
+# Keep exact legacy pairs for validation of prior schema-2 backup journals.
+# This does not bypass permissions or hide failures on unrelated targets.
+# ============================================================================
+$ScriptVersion = '1.4.2-audit'
+$LegacyRestoreTaskTargets = @($TaskTargets | Where-Object {
+    $_.Path -eq '\Microsoft\Windows\Shell\' -and
+    $_.Name -in @('UpdateUserPictureTask', 'UpdateUserPictureTaskContained')
+})
+$TaskTargets = @($TaskTargets | Where-Object {
+    -not ($_.Path -eq '\Microsoft\Windows\Shell\' -and
+        $_.Name -in @('UpdateUserPictureTask', 'UpdateUserPictureTaskContained'))
+})
+foreach ($target in $LegacyRestoreTaskTargets) {
+    $ProtectedTaskNotes += [pscustomobject]@{
+        Path=$target.Path; Name=$target.Name
+        Reason='Access denied during the 2026-11-13 Apply run. Account-picture task left unchanged; report only, no disable attempt.'
+    }
+}
+# END v1.4.2-audit
 
 try {
     if (-not [Environment]::Is64BitProcess) { throw 'Use 64-bit Windows PowerShell for the native registry and services.' }

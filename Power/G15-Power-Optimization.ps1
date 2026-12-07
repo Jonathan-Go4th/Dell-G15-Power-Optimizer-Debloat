@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 Dell G15 5530 / Intel Core i5-13450HX
-Daily low-power + race-to-idle policy, revision 2026-09-22-r14
+Daily low-power + race-to-idle policy, revision 2026-12-07-r14 (device idle policy update)
 
 Design goals
 ------------
@@ -503,6 +503,7 @@ Add-Setting $processorGroup 'CPMAXCORES1' 100 100 0 100 $false 'Class-1 core-par
 
 # Device policies. These are requests; actual low-power states depend on the
 # controller, driver, firmware, endpoint, and current workload.
+Add-Setting 'fea3413e-7e05-4911-9a71-700331f1c294' '4faab71a-92e5-4726-b531-224559672d19' 1 1 0 1 $true 'Device idle policy (Power Savings)'
 Add-Setting 'SUB_PCIEXPRESS' 'ASPM' 2 2 0 2 $false 'PCIe link-state power management (Maximum savings)'
 Add-Setting '2a737441-1930-4402-8d77-b2bebba308a3' '48e6b7a6-50f5-4782-a5d4-53bb8f07e226' 1 1 0 1 $false 'USB selective suspend (enabled)'
 Add-Setting '19cbb8fa-5279-450e-9fac-8a3d5fedd0c1' '12bbebe6-58d6-4636-95bb-3217ef867c1a' 3 3 0 3 $false 'Wi-Fi power saving (AC/DC maximum)'
@@ -513,10 +514,13 @@ Add-Setting 'SUB_DISK' 'fc95af4d-40e7-4b6d-835a-56d131dbc80e' 100 200 0 60000 $f
 Add-Setting 'SUB_DISK' 'd3d55efd-c1ff-424e-9dc3-441be7833010' 1000 1000 0 60000 $false 'NVMe secondary idle timeout (ms)'
 Add-Setting 'SUB_DISK' 'dbc9e238-6de9-49e3-92cd-8c2b4946b472' 200 200 0 60000 $false 'NVMe secondary transition latency tolerance (ms)'
 
+# Display idle timeout: zero seconds means Never on both AC and DC.
+Add-Setting 'SUB_VIDEO' 'VIDEOIDLE' 0 0 0 0 $true 'Display idle timeout (Never)'
+
 Write-Host 'Deliberately inherited (not overwritten):' -ForegroundColor Cyan
 Write-Host '  PERFAUTONOMOUSWINDOW; latency-hint controls; HETEROCLASS0FLOORPERF;'
 Write-Host '  performance increase/decrease policy; fixed frequency caps; cooling policy;'
-Write-Host '  NVMe DISKMAXPOWER; display timeouts/brightness; video quality; sleep/hibernate.'
+Write-Host '  NVMe DISKMAXPOWER; display brightness; video quality; sleep/hibernate.'
 if ($KeepPowerMode) {
     Write-Warning 'Windows power mode will be preserved. A non-balanced mode can override effective PPM behavior.'
 }
@@ -562,7 +566,7 @@ Invoke-PowerCfg -Arguments @('/export', $previousExport, $previousGuid) | Out-Nu
 Invoke-PowerCfg -Arguments @('/export', $sourceExport, $baseGuid) | Out-Null
 
 $state = [pscustomobject]@{
-    Revision = '2026-09-22-r14-daily-low-power'
+    Revision = '2026-12-07-r14-device-idle-power-savings'
     PreviousGuid = $previousGuid
     BaseGuid = $baseGuid
     NewGuid = $newGuid
