@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 Dell G15 5530 / Intel Core i5-13450HX
-Daily low-power + race-to-idle policy, revision 2026-12-07-r14 (device idle policy update)
+Daily low-power + race-to-idle policy, revision 2026-12-08-r14
 
 Design goals
 ------------
@@ -514,13 +514,14 @@ Add-Setting 'SUB_DISK' 'fc95af4d-40e7-4b6d-835a-56d131dbc80e' 100 200 0 60000 $f
 Add-Setting 'SUB_DISK' 'd3d55efd-c1ff-424e-9dc3-441be7833010' 1000 1000 0 60000 $false 'NVMe secondary idle timeout (ms)'
 Add-Setting 'SUB_DISK' 'dbc9e238-6de9-49e3-92cd-8c2b4946b472' 200 200 0 60000 $false 'NVMe secondary transition latency tolerance (ms)'
 
-# Display idle timeout: zero seconds means Never on both AC and DC.
-Add-Setting 'SUB_VIDEO' 'VIDEOIDLE' 0 0 0 0 $true 'Display idle timeout (Never)'
+# A zero-second idle timeout means Never for display and sleep.
+Add-Setting 'SUB_VIDEO' 'VIDEOIDLE' 0 0 0 ([int]::MaxValue) $true 'Display idle timeout (Never)'
+Add-Setting 'SUB_SLEEP' 'STANDBYIDLE' 0 0 0 ([int]::MaxValue) $true 'System sleep idle timeout (Never)'
 
 Write-Host 'Deliberately inherited (not overwritten):' -ForegroundColor Cyan
 Write-Host '  PERFAUTONOMOUSWINDOW; latency-hint controls; HETEROCLASS0FLOORPERF;'
 Write-Host '  performance increase/decrease policy; fixed frequency caps; cooling policy;'
-Write-Host '  NVMe DISKMAXPOWER; display brightness; video quality; sleep/hibernate.'
+Write-Host '  NVMe DISKMAXPOWER; display brightness; video quality; other sleep and hibernate settings.'
 if ($KeepPowerMode) {
     Write-Warning 'Windows power mode will be preserved. A non-balanced mode can override effective PPM behavior.'
 }
@@ -566,7 +567,7 @@ Invoke-PowerCfg -Arguments @('/export', $previousExport, $previousGuid) | Out-Nu
 Invoke-PowerCfg -Arguments @('/export', $sourceExport, $baseGuid) | Out-Null
 
 $state = [pscustomobject]@{
-    Revision = '2026-12-07-r14-device-idle-power-savings'
+    Revision = '2026-12-07-r14-device-idle-performance-trial'
     PreviousGuid = $previousGuid
     BaseGuid = $baseGuid
     NewGuid = $newGuid
