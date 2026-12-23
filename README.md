@@ -20,78 +20,100 @@ PS. For those who say "Just use Linux bro", I tried using debloated CachyOS + LX
 
 ## Layout
 
+- **`Install.ps1`**: downloads, verifies and launches the latest stable release.
 - **`Start-G15.cmd`**: double-click this to open the admin launcher. Choose **1** for read-only audit, **2** for full optimization (O&O → CTT → Raphire → Debloat → Power → Battery → Final), or **3** for quick optimization (Power → Battery → Final). Full mode offers an optional restart.
 - **`O&O/`, `CTT/`, `Raphire/`**: pinned third-party utilities, saved configurations and their automated launch scripts for full mode.
-- **`Power/`**: the daily low-power plan (`G15-Power-Optimization.ps1`) and the Windows "Best power efficiency" toggle (`Battery-Mode-Optimization.ps1`). Read [`Power/Power-Optimization-Guide.md`](Power/Power-Optimization-Guide.md) for the reasoning behind every setting before you touch anything.
-- **`Debloat/`**: read-only system audit and a reversible debloat script. Read [`Debloat/Debloat.md`](Debloat/Debloat.md) before running it.
+- **`Power/`**: the daily low-power plan (`G15-Power-Optimization.ps1`) and the Windows "Best power efficiency" toggle (`Battery-Mode-Optimization.ps1`). Read [`Power/Power-Optimization-Guide.md`](https://github.com/Jonathan-Go4th/Dell-G15-Power-Optimizer-Debloat/blob/main/Power/Power-Optimization-Guide.md) for the reasoning behind every setting before you touch anything.
+- **`Debloat/`**: read-only system audit and a reversible debloat script. Read [`Debloat/Debloat.md`](https://github.com/Jonathan-Go4th/Dell-G15-Power-Optimizer-Debloat/blob/main/Debloat/Debloat.md) before running it.
 - **`Final/`**: final visual, AI-service and Storage Sense tweaks (`G15-PostDebloat-Final.ps1`) and a read-only checker.
 
 ## Run the optimization toolkit
 
-Extract the repository and double-click **`Start-G15.cmd`**, then accept the Administrator prompt and choose a mode:
+Tested on Windows 11, Dell G15 5530 with an Intel Core i5-13450HX. Other configurations are untested.
 
-- **1 — Audit dump**: read-only.
-- **2 — Full optimization**: O&O → CTT → Raphire → Debloat → Power → Battery → Final; optional restart.
-- **3 — Quick optimization**: Power → Battery → Final.
+### Method 1 — PowerShell (recommended)
+
+Open Windows PowerShell 5.1 as Administrator and run:
+
+```powershell
+irm 'https://raw.githubusercontent.com/Jonathan-Go4th/Dell-G15-Power-Optimizer-Debloat/main/Install.ps1' | iex
+```
+
+Automatically downloads, verifies and launches the latest stable release. Review the script before running it.
+
+### Method 2 — Manual download
+
+Download the latest toolkit ZIP from [GitHub Releases](https://github.com/Jonathan-Go4th/Dell-G15-Power-Optimizer-Debloat/releases), extract it and double-click **`Start-G15.cmd`**.
+
+### Method 3 — Run locally
+
+If you've already downloaded or cloned the repository, double-click **`Start-G15.cmd`**.
 
 Or start the same menu from **PowerShell as Administrator** in the extracted repository root:
 
 ```powershell
-Set-Location "C:\code\dell-g15-power-optimizer"
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-.\Start-G15.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Start-G15.ps1
 ```
+
+### Available modes
+
+- **1 — Audit dump**: read-only.
+- **2 — Full optimization**: O&O → CTT → Raphire → Debloat → Power → Battery → Final; optional restart.
+- **3 — Quick optimization**: Power → Battery → Final.
+- **0 — Exit**.
+
+Start with Audit. Full optimization requires an Internet connection.
+
+### Recovery
+
+From the toolkit directory, run PowerShell as Administrator:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Start-G15.ps1 -Recovery
+```
+
+Supports restoration of Power and Precision Debloat settings. Other stages have separate recovery procedures.
+
+**WARNING:** Full optimization is aggressive. It can disable BitLocker, remove applications and their data, disable Windows features and prevent uninstalling existing Windows updates. Back up your system before proceeding. Not every change is reversible.
 
 ## Measured power draw (r14, battery) without the mouse
 
-* 3.3-3.4w avg idle / 3.086w lows (pdf reading) (Offline, 0 brightness) Dec 2026
-* 2.8w avg on battery overall (pdf reading, 0 brightness, offline)
+### Battery (DC)
+
+| Workload | Average | Minimum | Conditions | Date |
+|---|---:|---:|---|---|
+| Idle / PDF reading | 3.3–3.4 W | 3.086 W | Offline, 0% brightness | Dec 2026 |
+| PDF reading (overall) | 2.8 W | — | Offline, 0% brightness | — |
+
+### Plugged in (AC)
 
 The next 3 are AC only benchmarks, will be lower on battery, I haven't tested it out yet.
-* 13.5w avg on Google Meet
-* 8.3w mins with 8.5-8.6w on 1080p fullscreen YouTube (full brightness) Dec 2026
-* 5.9-6w avg YouTube background play while reading a PDF in browser (Helium)
 
-For the best battery experience, remove the mouse. Using one can push power
-usage up to 8-9w while navigating. Stick to keyboard navigation. See
-[`Power/Power-Optimization-Guide.md`](Power/Power-Optimization-Guide.md)
-for the full breakdown of settings and measurement conditions.
+| Workload | Average | Minimum | Conditions | Date |
+|---|---:|---:|---|---|
+| Google Meet | 13.5 W | — | Helium, 100% brightness | — |
+| YouTube 1080p fullscreen | 8.5–8.6 W | 8.3 W | 100% brightness | Dec 2026 |
+| YouTube background play + PDF reading | 5.9–6 W | — | Helium browser | — |
+
+For the best battery experience, remove the mouse. Using one can push power usage up to 8-9w while navigating. Stick to keyboard navigation. See [`Power/Power-Optimization-Guide.md`](https://github.com/Jonathan-Go4th/Dell-G15-Power-Optimizer-Debloat/blob/main/Power/Power-Optimization-Guide.md) for the full breakdown of settings and measurement conditions.
 
 ## Status
 
-The power configuration is considered final. It's not going to be updated
-further, this is the absolute best result achievable on this hardware, and
-there's no more headroom to optimize. If you want to change something
-anyway, run HWiNFO tests first and measure before and after; don't tweak
-based on theory alone, "1 test worth a 1000 theory aah". Windows and Intel
-is weird.
+The power configuration is considered final. It's not going to be updated further, this is the absolute best result achievable on this hardware, and there's no more headroom to optimize. If you want to change something anyway, run HWiNFO tests first and measure before and after; don't tweak based on theory alone, "1 test worth a 1000 theory aah". Windows and Intel is weird.
 
-Well that was a lie, 23 Dec 2026. "The bare minimum for anyone to use" has 
-been officially achieved, In this journey, I was satisfied with the overall results
-I observed over multiple tasks I do on my pc. I got better thermals and 
-better battery life ie., lower power usage on AC and DC across all the tasks I
-do over the day. 
-If you in any case, want more performance, you can set the CPU EPP to 0
-giving you the full responsiveness but I personally do not recomend you
-switching the maximum CPU util from 99 to 100, the turbo boost isn't worth
-it. You can also go from passive cooling to active (for the fans) and change the 
-CPU thermal throttle limit to 100c if you have previously limited it in the bios,
-mines at 85c. 
+Well that was a lie, 23 Dec 2026. "The bare minimum for anyone to use" has been officially achieved, In this journey, I was satisfied with the overall results I observed over multiple tasks I do on my pc. I got better thermals and better battery life ie., lower power usage on AC and DC across all the tasks I do over the day. If you in any case, want more performance, you can set the CPU EPP to 0 giving you the full responsiveness but I personally do not recomend you switching the maximum CPU util from 99 to 100, the turbo boost isn't worth it. You can also go from passive cooling to active (for the fans) and change the CPU thermal throttle limit to 100c if you have previously limited it in the bios, mines at 85c.
 
-Moving forward, I'll add more benchmarks for the power usage. I don't feel 
-there's anything truly left to besides making the UI better than a powershell 
-input (although I like the philosopy of it).
-Now what you should do is, which I recomend is, do the quick optimization 
-once a week and full optimization everytime you hit a windows update or once
-a month.
-That said, thank you for this wonderful journey togther traveller. 
-
+Moving forward, I'll add more benchmarks for the power usage. I don't feel there's anything truly left to besides making the UI better than a powershell input (although I like the philosopy of it). Now what you should do is, which I recomend is, do the quick optimization once a week and full optimization everytime you hit a windows update or once a month. That said, thank you for this wonderful journey togther traveller.
 
 ## Debloat
 
-See [`Debloat/Debloat.md`](Debloat/Debloat.md) for the audit and debloat
-scripts.
+See [`Debloat/Debloat.md`](https://github.com/Jonathan-Go4th/Dell-G15-Power-Optimizer-Debloat/blob/main/Debloat/Debloat.md) for the audit and debloat scripts.
 
 ## License
 
-See [LICENSE](LICENSE).
+Licensed under the [MIT License](LICENSE).
+
+Feel free to use, modify and redistribute this project.
+Just give credit where it's due.
+
+Originally developed by [Jonathan Goforth](https://github.com/Jonathan-Go4th).

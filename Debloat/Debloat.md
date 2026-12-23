@@ -22,8 +22,10 @@ blowing up your system.
 
 ## 1. Audit (read-only)
 
+From the toolkit folder in Windows PowerShell as Administrator:
+
 ```powershell
-Set-Location "C:\code\dell-g15-power-optimizer\Debloat"
+Set-Location .\Debloat
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 .\Debloat-audit.ps1
 ```
@@ -34,23 +36,25 @@ then opens that folder alongside Services, Task Manager, and Task
 Scheduler so you can cross-check the CSVs against what Windows shows live.
 This script makes no changes to the system.
 
-## 2. Debloat (reversible)
+## 2. Debloat and rollback
 
-`G15-Precision-Debloat.ps1` targets a small, specific set of optional
-components: the NVIDIA App background container/PresentMon, Windows
-cross-device resume, consumer-content promotion, Recall, Click to Do, and
-two nonessential Office background tasks. It does not touch Appx packages,
-drivers, services, scheduled tasks, or user data, and it reports (without
-changing) OEM-protected and Windows-protected items it finds.
+`G15-Precision-Debloat.ps1` targets optional components including the NVIDIA App
+background container/PresentMon, Windows cross-device resume, consumer content,
+Recall, and Click to Do. Its current targets include services, scheduled tasks,
+startup values, and Windows policies. Run `-Preview` to see what applies to your
+machine. The rollback journal captures the script's own changes. Restoring
+settings may still require steps such as re-pairing a linked phone.
+
+From the toolkit folder in Windows PowerShell as Administrator:
 
 ```powershell
-Set-Location "C:\code\dell-g15-power-optimizer\Debloat"
+Set-Location .\Debloat
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 
 .\G15-Precision-Debloat.ps1 -Preview        # see what would change
 .\G15-Precision-Debloat.ps1 -Apply          # apply it (backs up state first)
 .\G15-Precision-Debloat.ps1 -Diagnose       # check current state
-.\G15-Precision-Debloat.ps1 -RestoreLatest  # undo the most recent Apply
+.\G15-Precision-Debloat.ps1 -RestoreLatest  # restore the latest unrestored journal
 ```
 
 `Run-Debloat.ps1` runs `-Preview` then `-Apply` back to back for a quick

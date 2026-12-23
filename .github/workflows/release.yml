@@ -1,0 +1,54 @@
+name: Draft toolkit release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions: {}
+
+concurrency:
+  group: toolkit-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: github.event.deleted == false
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate and build distribution
+        shell: powershell
+        run: |
+          .\.github\Build-Release.ps1 -Tag $env:GITHUB_REF_NAME -OutputDirectory (Join-Path $env:RUNNER_TEMP 'g15-release')
+      # Keep package files on this runner until they are attached to the draft.
+      # Workflow artifacts in a public repository are downloadable before review.
+      - name: Create draft GitHub release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -cnotmatch '\Av(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z') {
+              throw 'Expected a stable semantic version tag.'
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'g15-release'
+          $zipName = "G15-Power-Optimizer-$tag.zip"
+          $zip = Join-Path $dir $zipName
+          $sums = Join-Path $dir 'SHA256SUMS.txt'
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content -LiteralPath $sums -Raw) -cne "$hash  $zipName`n") {
+              throw 'The built release archive failed SHA-256 verification.'
+          }
+          $existingTags = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check for existing releases.' }
+          if ($tag -cin $existingTags) { throw "A release or draft already exists for $tag. Review it before retrying." }
+          $notes = 'Before publishing, review the Full mode blockers and recovery limits in the tagged README and check both assets on the tested Windows 11 hardware.'
+          gh release create $tag $zip $sums --draft --verify-tag --generate-notes --notes $notes --title "G15 Power Optimizer $tag" --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed. Check Releases for a partial draft before retrying.' }
