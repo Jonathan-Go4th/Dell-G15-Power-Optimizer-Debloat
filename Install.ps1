@@ -281,8 +281,70 @@ param(
         try {
             [IO.Directory]::Move($verified, $installPath)
         } catch [IO.IOException] {
-            if (-not (Test-Path -LiteralPath $installPath -PathType Container)) { throw }
-            Assert-InstalledPackage $installPath $verified
+            if (-not (Test-Path -LiteralPath $installPath -PathType Container)) {
+                throw
+            }
+
+            Assert-LocalDirectory $installPath
+
+            try {
+                Assert-InstalledPackage $installPath $verified
+                Write-Host 'Existing installation verified.' -ForegroundColor Green
+            } catch {
+                $reason = $_.Exception.Message
+
+                Write-Host ''
+                Write-Warning 'Existing installation failed integrity verification.'
+                Write-Host $reason
+                Write-Host ''
+                Write-Host 'The installed files may be outdated, modified or corrupted.'
+                Write-Host ''
+                Write-Host '1. Back up existing installation and reinstall'
+                Write-Host '0. Exit without making changes'
+                Write-Host ''
+
+                $choice = Read-Host 'Select option'
+
+                if ($choice -ne '1') {
+                    Write-Host 'Installation cancelled. Existing installation preserved.'
+                    return
+                }
+
+                Assert-LocalDirectory $installPath
+
+                $backupName = '{0}-backup-{1}-{2}' -f `
+                    $tag, `
+                    (Get-Date -Format 'yyyyMMdd-HHmmss'), `
+                    ([guid]::NewGuid().ToString('N').Substring(0, 8))
+
+                $backupPath = Join-Path $root $backupName
+
+                [IO.Directory]::Move($installPath, $backupPath)
+
+                Write-Host "Previous installation backed up to:"
+                Write-Host $backupPath
+
+                try {
+                    [IO.Directory]::Move($verified, $installPath)
+                } catch {
+                    $replacementError = $_
+
+                    try {
+                        if (Test-Path -LiteralPath $installPath) {
+                            throw 'Installation destination is occupied.'
+                        }
+
+                        [IO.Directory]::Move($backupPath, $installPath)
+                        Write-Warning 'Replacement failed. Previous installation restored.'
+                    } catch {
+                        throw "Replacement and automatic recovery failed. Your previous installation is preserved at $backupPath. Recovery error: $($_.Exception.Message)"
+                    }
+
+                    throw $replacementError
+                }
+
+                Write-Host 'Verified package reinstalled successfully.' -ForegroundColor Green
+            }
         }
     } finally {
         [Net.ServicePointManager]::SecurityProtocol = $priorTls
