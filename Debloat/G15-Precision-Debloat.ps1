@@ -2,16 +2,29 @@
 
 <#
 .SYNOPSIS
-    Aggressive, reversible telemetry and background-service debloat for a Dell G15 5530 running Windows 11.
+    NUCLEAR: aggressive, reversible feature and background-service suppression for Dell G15 5530 / Windows 11.
 
 .DESCRIPTION
     This script targets active optional components found in the audit:
       * Reports the OEM-protected Intel Graphics Software service but leaves it unchanged
       * Windows/OEM telemetry, diagnostic uploads, and optional background services
       * Supported diagnostic-data, cross-device, activity-history and consumer-content settings
-      * Exact telemetry/feedback task targets and three optional Office tasks; protected tasks are reported
+      * Entire Windows Search UI, search indexing, Widgets, app background execution, browser background mode
+      * Optional Xbox, print/scan, device-resume, sync, location and discovery features
+      * Exact optional task targets, including bounded SYSTEM fallback for four specific protected AI/insights tasks
+      * No permanent process watcher; restart required for user-service templates and policies
 
+    EXPECTED LOSSES: Win+S and Start type-to-search, printing/scanning, Widgets,
+    Windows background app notifications/sync, Xbox/Game Bar recording and device resume.
+    Run apps via Start pinned/all apps, Win+R, Explorer or PowerShell.
     It does not uninstall Appx packages, drivers, services, or scheduled tasks.
+    Keeps boot/logon, input, graphics, thermal/power management, network, audio,
+    Defender, Firewall, Windows Update, WSL/Hyper-V, WinGet and GPU-Undervolt-Startup.
+    Some processes can still be launched by Windows; no unsupported binary tampering,
+    ACL takeovers, permanent killing loops, or zero-process/zero-watt claims.
+    For four exact tasks only, an Access Denied changing Enabled state triggers an
+    on-demand SYSTEM task executing Windows schtasks.exe directly; it is removed
+    after verification. The same fallback is available for rollback.
     It does not delete files or development tools.
     Apply journals only attempted changes and backs up their prior state.
     Each failed target is restored independently; successful debloating is retained.
@@ -199,6 +212,11 @@ function Get-ApplicableRegistryTargets {
     $enterprise = $windows.EditionID -match '^(Enterprise|Education|IoTEnterprise)'
     foreach ($target in $RegistryTargets) {
         if ($target.MinBuild -gt [int]$windows.CurrentBuildNumber) { continue }
+        if ($target.Name -eq 'Start' -and $target.Path -like 'HKLM:\SYSTEM\CurrentControlSet\Services\*') {
+            if (-not (Test-Path -LiteralPath $target.Path)) { continue }
+            $templateState = Get-RegistryValueState -Path $target.Path -Name 'Start'
+            if (-not $templateState.ValueExists -or $templateState.Kind -ne 'DWord') { continue }
+        }
         if ($target.Editions -eq 'Business' -and -not $business) { continue }
         if ($target.Editions -eq 'Enterprise' -and -not $enterprise) { continue }
         $copy = $target.PSObject.Copy()
@@ -314,6 +332,8 @@ function Get-PostUpdatePlan {
         $service = Get-Service -Name $target.Name -ErrorAction SilentlyContinue
         if ($null -eq $service) { continue }
         $mode = Get-ServiceStartupType -Name $target.Name
+        # New Office target is startup-only: an on-demand running service is valid.
+        if ($target.Name -eq 'ClickToRunSvc' -and $mode -eq $target.StartupType) { continue }
         if ($mode -eq $target.StartupType -and $service.Status -eq 'Stopped') { continue }
         $dependents = @($service.DependentServices | Where-Object { $_.Status -ne 'Stopped' })
         if ($dependents.Count -gt 0) {
@@ -343,6 +363,21 @@ function Get-PostUpdatePlan {
     }
     foreach ($target in @(Get-ApplicableRegistryTargets)) {
         $before = Get-RegistryValueState -Path $target.Path -Name $target.Name
+        # New Realtek startup-only target: remove just the audited Run value.
+        if ($target.Type -eq 'Remove') {
+            if (-not $before.ValueExists) { continue }
+            if ($target.Path -ne 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -or
+                $target.Name -ne 'RtkAudUService' -or
+                $before.Kind -notin @('String','ExpandString') -or
+                [string]$before.Value -notmatch '^"?[A-Za-z]:\\Windows\\System32\\DriverStore\\FileRepository\\realtekservice\.inf_amd64_[0-9a-f]+\\RtkAudUService64\.exe"?\s+-background\s*$') {
+                $message = "Skipped $($target.Name): Run value does not match the audited Realtek background command."
+                $script:PlanIssues += $message
+                Write-Warning $message
+                continue
+            }
+            $plan.Add([pscustomobject]@{Kind='Registry'; Name=$target.Name; Before=$before; Desired=$target.Value})
+            continue
+        }
         if ($before.ValueExists -and $before.Kind -eq 'DWord' -and $before.Value -eq $target.Value) { continue }
         $plan.Add([pscustomobject]@{Kind='Registry'; Name=$target.Name; Before=$before; Desired=$target.Value})
     }
@@ -420,6 +455,148 @@ function Assert-EntryUnchanged {
     }
 }
 
+
+# v2.2.0: The SYSTEM action is intentionally restricted to these four exact paths.
+# No caller-supplied executable, script, arbitrary arguments, or task path can
+# be passed to the SYSTEM action. It invokes only the installed schtasks.exe.
+$SystemFallbackTargets = @(
+    [pscustomobject]@{ Path='\Microsoft\Windows\UsageAndQualityInsights\'; Name='UsageAndQualityInsights-MaintenanceTask' },
+    [pscustomobject]@{ Path='\Microsoft\Windows\WindowsAI\ClickToDo\'; Name='ModelCachingLimit' },
+    [pscustomobject]@{ Path='\Microsoft\Windows\WindowsAI\ClickToDo\'; Name='ModelCachingUpdate' },
+    [pscustomobject]@{ Path='\Microsoft\Windows\WindowsAI\Settings\'; Name='InitialConfiguration' }
+)
+
+function Get-SystemFallbackTarget {
+    param([Parameter(Mandatory)][string]$Path,[Parameter(Mandatory)][string]$Name)
+    return $SystemFallbackTargets | Where-Object { $_.Path -eq $Path -and $_.Name -eq $Name } | Select-Object -First 1
+}
+
+function Test-TaskAccessDenied {
+    param([Parameter(Mandatory)][System.Management.Automation.ErrorRecord]$Record)
+    if ($Record.CategoryInfo.Category -eq 'PermissionDenied') { return $true }
+    $exception = $Record.Exception
+    while ($null -ne $exception) {
+        if ($exception -is [System.UnauthorizedAccessException] -or $exception.HResult -eq -2147024891) {
+            return $true
+        }
+        if ($exception.PSObject.Properties['NativeErrorCode'] -and
+            [string]$exception.NativeErrorCode -eq 'AccessDenied') { return $true }
+        $exception = $exception.InnerException
+    }
+    return (("$($Record.FullyQualifiedErrorId) $($Record.Exception.Message)") -match '(?i)(0x80070005|E_ACCESSDENIED|access (is )?denied)')
+}
+
+function Invoke-SystemTaskStateChange {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][bool]$Enabled
+    )
+    Assert-Administrator
+    $allowed = Get-SystemFallbackTarget -Path $Path -Name $Name
+    if ($null -eq $allowed) { throw 'SYSTEM fallback rejected: task is not on the four-task allowlist.' }
+    $fullName = $allowed.Path + $allowed.Name
+    $operation = if ($Enabled) { '/ENABLE' } else { '/DISABLE' }
+    $systemDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::System)
+    $exe = Join-Path $systemDir 'schtasks.exe'
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Windows schtasks.exe not found.' }
+
+    # Random, non-reused on-demand helper. No trigger, no PowerShell payload,
+    # no script file, no task ACL changes, and no executable from a writable path.
+    $helperName = 'G15-Debloat-System-' + [guid]::NewGuid().ToString('N')
+    $rootPath = '\'
+    $action = New-ScheduledTaskAction -Execute $exe -Argument ('/Change /TN "{0}" {1}' -f $fullName,$operation)
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 45)
+    $helper = $null
+    $cleanupError = $null
+    if (@(Get-ScheduledTask -TaskPath $rootPath -ErrorAction Stop | Where-Object TaskName -eq $helperName).Count -ne 0) {
+        throw 'Unexpected SYSTEM helper name collision; no task changed.'
+    }
+    Write-Host "  SYSTEM fallback: $operation $fullName (temporary task $helperName)" -ForegroundColor Cyan
+    try {
+        # No -Force: never overwrite an unrelated task.
+        $helper = Register-ScheduledTask -TaskPath $rootPath -TaskName $helperName -Action $action -Principal $principal -Settings $settings -Description 'Temporary G15 debloat allowlisted task state change; no automatic trigger.' -ErrorAction Stop
+        $initial = Get-ScheduledTaskInfo -InputObject $helper -ErrorAction Stop
+        Start-ScheduledTask -InputObject $helper -ErrorAction Stop
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $finished = $false
+        $info = $null
+        do {
+            Start-Sleep -Milliseconds 500
+            $live = Get-ScheduledTask -TaskPath $rootPath -TaskName $helperName -ErrorAction Stop
+            $info = Get-ScheduledTaskInfo -InputObject $live -ErrorAction Stop
+            if ($info.LastRunTime -ne $initial.LastRunTime -and $live.State -notin @('Running','Queued') -and $info.LastTaskResult -ne 267009) {
+                $finished = $true
+                break
+            }
+        } while ($timer.Elapsed.TotalSeconds -lt 75)
+        if (-not $finished) { throw "SYSTEM helper timed out: $helperName." }
+        if ($info.LastTaskResult -ne 0) {
+            throw ("SYSTEM helper failed with result {0}; target may be protected even against SYSTEM." -f $info.LastTaskResult)
+        }
+        # Verify the actual target independently from the helper exit status.
+        $actual = Get-ScheduledTask -TaskPath $allowed.Path -TaskName $allowed.Name -ErrorAction Stop
+        if ([bool]$actual.Settings.Enabled -ne $Enabled) {
+            throw "SYSTEM helper returned success but $fullName did not verify."
+        }
+        Write-Host "  SYSTEM verified: Enabled=$Enabled : $fullName" -ForegroundColor Green
+    }
+    finally {
+        # Check the root listing even if registration failed after creating the task.
+        # Stop a timed-out instance before unregistering it.
+        try {
+            $live = Get-ScheduledTask -TaskPath $rootPath -ErrorAction Stop | Where-Object TaskName -eq $helperName | Select-Object -First 1
+            if ($null -ne $live) {
+                if ($live.State -in @('Running','Queued')) {
+                    Stop-ScheduledTask -InputObject $live -ErrorAction Stop
+                    $stopTimer = [Diagnostics.Stopwatch]::StartNew()
+                    do {
+                        Start-Sleep -Milliseconds 250
+                        $live = Get-ScheduledTask -TaskPath $rootPath -TaskName $helperName -ErrorAction Stop
+                    } while ($live.State -in @('Running','Queued') -and $stopTimer.Elapsed.TotalSeconds -lt 10)
+                    if ($live.State -in @('Running','Queued')) { throw 'Helper did not stop before cleanup.' }
+                }
+                Unregister-ScheduledTask -InputObject $live -Confirm:$false -ErrorAction Stop
+            }
+            if (@(Get-ScheduledTask -TaskPath $rootPath -ErrorAction Stop | Where-Object TaskName -eq $helperName).Count -ne 0) {
+                throw 'Temporary helper still registered.'
+            }
+            Write-Host "  SYSTEM helper removed: $helperName" -ForegroundColor DarkGray
+        }
+        catch {
+            $cleanupError = $_.Exception.Message
+            Write-Warning "Temporary task cleanup failed for \$helperName : $cleanupError. Inspect and remove that exact task in Task Scheduler before retrying."
+        }
+        if ($null -ne $cleanupError) { throw "SYSTEM helper cleanup incomplete ($helperName): $cleanupError" }
+    }
+}
+
+function Set-DebloatTaskEnabled {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][bool]$Enabled
+    )
+    $task = Get-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction Stop
+    if ([bool]$task.Settings.Enabled -eq $Enabled) { return }
+    try {
+        if ($Enabled) { Enable-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null }
+        else { Disable-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null }
+    }
+    catch {
+        $allowed = Get-SystemFallbackTarget -Path $Path -Name $Name
+        if ($null -eq $allowed -or -not (Test-TaskAccessDenied -Record $_)) { throw }
+        # Do not retry if the first command changed the state before reporting an error.
+        $current = Get-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction Stop
+        if ([bool]$current.Settings.Enabled -ne $Enabled) {
+            Invoke-SystemTaskStateChange -Path $allowed.Path -Name $allowed.Name -Enabled $Enabled
+        }
+    }
+    $actual = Get-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction Stop
+    if ([bool]$actual.Settings.Enabled -ne $Enabled) { throw "Task state did not verify: $Path$Name (expected Enabled=$Enabled)." }
+}
+
 function Invoke-PostUpdateEntry {
     param([Parameter(Mandatory)]$Entry)
     switch ($Entry.Kind) {
@@ -430,17 +607,32 @@ function Invoke-PostUpdateEntry {
             if ((Get-ServiceStartupType $Entry.Name) -ne $Entry.Desired) {
                 Set-Service -Name $Entry.Name -StartupType $Entry.Desired -ErrorAction Stop
             }
+            # Office is the sole startup-only service target. Preserve its current
+            # running state to avoid interrupting active Office use or servicing.
+            if ($Entry.Name -eq 'ClickToRunSvc') {
+                if ((Get-ServiceStartupType $Entry.Name) -ne $Entry.Desired) { throw "Office service startup did not verify." }
+                return
+            }
             if ((Get-Service -Name $Entry.Name).Status -ne 'Stopped') { Stop-Service -Name $Entry.Name -ErrorAction Stop }
             (Get-Service -Name $Entry.Name).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(15))
             if ((Get-ServiceStartupType $Entry.Name) -ne $Entry.Desired) { throw "Service $($Entry.Name) startup did not verify." }
         }
         'Task' {
-            $task = Get-ScheduledTask -TaskPath $Entry.Before.Path -TaskName $Entry.Name -ErrorAction Stop
-            Disable-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null
-            if ((Get-ScheduledTask -TaskPath $Entry.Before.Path -TaskName $Entry.Name).Settings.Enabled) { throw "Task $($Entry.Name) remained enabled." }
+            Assert-PostUpdateEntry -Entry $Entry
+            if ($Entry.Desired -ne 'Disabled') { throw 'Unexpected desired task state.' }
+            Set-DebloatTaskEnabled -Path $Entry.Before.Path -Name $Entry.Name -Enabled $false
         }
         'Registry' {
             $target = $RegistryTargets | Where-Object { $_.Path -eq $Entry.Before.Path -and $_.Name -eq $Entry.Name } | Select-Object -First 1
+            if ($target.Type -eq 'Remove') {
+                if ($Entry.Desired -ne $target.Value -or
+                    $target.Path -ne 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -or
+                    $target.Name -ne 'RtkAudUService') { throw 'Unexpected startup-entry removal target.' }
+                Remove-ItemProperty -LiteralPath $Entry.Before.Path -Name $Entry.Before.Name -ErrorAction Stop
+                $actual = Get-RegistryValueState -Path $Entry.Before.Path -Name $Entry.Before.Name
+                if ($actual.ValueExists) { throw 'Realtek startup-entry removal did not verify.' }
+                return
+            }
             $target = $target.PSObject.Copy()
             $target.Value = $Entry.Desired
             Set-RegistryTarget -Target $target
@@ -463,13 +655,17 @@ function Restore-PostUpdateEntry {
             }
         }
         'Task' {
-            $task = Get-ScheduledTask -TaskPath $Entry.Before.Path -TaskName $Entry.Name -ErrorAction Stop
-            if ($Entry.Before.Enabled) { Enable-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null }
-            else { Disable-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null }
-            $actual = Get-ScheduledTask -TaskPath $Entry.Before.Path -TaskName $Entry.Name
-            if ([bool]$actual.Settings.Enabled -ne [bool]$Entry.Before.Enabled) { throw 'Task restoration did not verify.' }
+            Assert-PostUpdateEntry -Entry $Entry
+            Set-DebloatTaskEnabled -Path $Entry.Before.Path -Name $Entry.Name -Enabled ([bool]$Entry.Before.Enabled)
         }
         'Service' {
+            # Office Apply only changes startup configuration; undo only that.
+            if ($Entry.Name -eq 'ClickToRunSvc') {
+                Set-Service -Name $Entry.Name -StartupType $Entry.Before.StartupType -ErrorAction Stop
+                Restore-RegistryState -Item $Entry.Before.DelayedAutoState
+                if ((Get-ServiceStartupType $Entry.Name) -ne $Entry.Before.StartupType) { throw 'Office service startup restoration did not verify.' }
+                return
+            }
             $startupForRestore = if ($Entry.Before.StartupType -eq 'Disabled' -and $Entry.Before.Status -eq 'Running') { 'Manual' } else { $Entry.Before.StartupType }
             Set-Service -Name $Entry.Name -StartupType $startupForRestore -ErrorAction Stop
             Restore-RegistryState -Item $Entry.Before.DelayedAutoState
@@ -619,12 +815,14 @@ function Restore-State {
 }
 
 function Show-Plan {
-    Write-Section 'Dell G15 5530 - aggressive telemetry debloat (preview)'
+    Write-Section 'Dell G15 5530 - NUCLEAR feature / background debloat (preview)'
 
     $edition = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').EditionID
     Write-Host "Script version : $ScriptVersion"
     Write-Host "Windows edition: $edition"
     Write-Host 'NVIDIA App     : all NVIDIA services left unchanged'
+    Write-Warning 'NUCLEAR: disables optional features including the entire Windows Search UI, Store-app background activity, sync, Widgets, recording, print/scan and location. Use Win+R or pinned apps for navigation.'
+    Write-Host 'No forced reboot. Restart once after review of the Apply results.'
 
     Write-Host ''
     Write-Host 'Services:' -ForegroundColor Cyan
@@ -645,6 +843,12 @@ function Show-Plan {
             continue
         }
         $startup = Get-ServiceStartupType -Name $target.Name
+        if ($target.Name -eq 'ClickToRunSvc') {
+            $next = if ($startup -eq $target.StartupType) { 'ALREADY CONFIGURED (startup only)' } else { 'Manual (current running state preserved)' }
+            Write-Host ('  {0}: {1}/{2} -> {3}' -f $target.Name, $startup, $service.Status, $next)
+            Write-Host ('    {0}' -f $target.Reason) -ForegroundColor DarkGray
+            continue
+        }
         if ($startup -eq $target.StartupType -and $service.Status -eq 'Stopped') {
             Write-Host ('  {0}: {1}/{2} -> ALREADY CONFIGURED' -f $target.Name, $startup, $service.Status)
         }
@@ -671,7 +875,7 @@ function Show-Plan {
             Write-Host "  [not installed] $($target.Path)$($target.Name)"
             continue
         }
-        Write-Host ('  {0}{1}: Enabled={2} -> UNCHANGED (protected)' -f $target.Path, $target.Name, $task.Settings.Enabled)
+        Write-Host ('  {0}{1}: Enabled={2} -> UNCHANGED (report-only)' -f $target.Path, $target.Name, $task.Settings.Enabled)
         Write-Host ('    {0}' -f $target.Reason) -ForegroundColor Yellow
     }
 
@@ -686,8 +890,8 @@ function Show-Plan {
     }
 
     foreach ($target in $RegistryTargets) {
-        if ($applicable.Name -notcontains $target.Name) {
-            Write-Host "  [edition not supported; unchanged] $($target.Name)"
+        if (@($applicable | Where-Object { $_.Path -eq $target.Path -and $_.Name -eq $target.Name }).Count -eq 0) {
+            Write-Host "  [not applicable: edition/build/template; unchanged] $($target.Path)\$($target.Name)"
         }
     }
     $aiPath = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
@@ -705,7 +909,8 @@ function Show-Plan {
         @($planned | Where-Object Kind -eq 'Task').Count,
         @($planned | Where-Object Kind -eq 'Registry').Count)
     foreach ($entry in $planned) { Write-Host ("  {0}: {1} -> {2}" -f $entry.Kind,$entry.Name,$entry.Desired) }
-    Write-Host '  Missing targets are skipped; protected targets are reported without bypassing permissions.'
+    Write-Host '  Missing targets are skipped. Four exact protected tasks get a temporary SYSTEM retry only on Access Denied.'
+    Write-Host '  SYSTEM helper uses only schtasks.exe on demand, verifies state and unregisters itself; no ownership/ACL changes or TrustedInstaller fallback.'
     Write-Host '  Successful changes are retained if another target fails. Only that failed target is rolled back.'
     Write-Host '  RestoreLatest/RestoreFrom intentionally undo debloating; use only when you want to revert.'
     Write-Host '  Disabling services removes their background activity; installed components remain available for rollback.'
@@ -717,7 +922,13 @@ function Show-Plan {
     Write-Host '  NVIDIA App services, display driver and Control Panel container'
     Write-Host '  Dell thermal/power components, Realtek/Dolby audio, Bluetooth and USB'
     Write-Host '  Hyper-V, WSL, Host Network Service and virtualization networking'
-    Write-Host '  Sleep, hibernation, Task Scheduler, indexing state, drivers and Appx packages'
+    Write-Host '  Dec 18 additions: NVIDIA auto-update tasks disabled; use manual driver/App updates.'
+    Write-Host '  Office Click-to-Run startup becomes Manual; keep Office updated and test launching Office.'
+    Write-Host '  Only the audited Realtek Run value is removed; driver and service retained. Test audio jack/console.'
+    Write-Host '  Search and Resume are suppressed by policy/configuration; their binaries and the WebView2 runtime remain installed.'
+    Write-Host '  TextInputHost, touch/keyboard input, Start/Explorer, WinGet/App Installer, sign-in'
+    Write-Host '  Sleep, hibernation, Task Scheduler, GPU-Undervolt-Startup, drivers and Appx packages'
+    Write-Host '  Recall snapshot-related policy settings are not changed; Recall policy enforcement remains enabled.'
 
 }
 
@@ -811,7 +1022,7 @@ function Invoke-Diagnose {
 
     Write-Host ''
     Write-Host 'Relevant running processes:' -ForegroundColor Cyan
-    $names = @('IntelGraphicsSoftware', 'IntelGraphicsSoftware.Service', 'PresentMonService', 'CrossDeviceResume', 'msedgewebview2')
+    $names = @('IntelGraphicsSoftware', 'IntelGraphicsSoftware.Service', 'PresentMonService', 'CrossDeviceResume', 'msedgewebview2', 'SearchHost', 'SearchIndexer', 'TextInputHost', 'WindowsPackageManagerServer', 'RtkAudUService64', 'Intel_PIE_Service', 'Widgets', 'WidgetService', 'GameBar', 'MSIAfterburner')
     $processes = Get-Process -Name $names -ErrorAction SilentlyContinue |
         Sort-Object ProcessName, Id |
         Select-Object ProcessName, Id,
@@ -824,6 +1035,43 @@ function Invoke-Diagnose {
         $processes | Format-Table -AutoSize
     }
 
+    Write-Host 'WebView2 and optional process parent chain (snapshot; no GPU polling):' -ForegroundColor Cyan
+    $allProcesses = @(Get-CimInstance Win32_Process)
+    $byPid = @{}
+    foreach ($p in $allProcesses) { $byPid[[int]$p.ProcessId] = $p }
+    foreach ($p in @($allProcesses | Where-Object { $_.Name -in @('msedgewebview2.exe','CrossDeviceResume.exe','SearchHost.exe','RtkAudUService64.exe','Intel_PIE_Service.exe') })) {
+        $parent = $byPid[[int]$p.ParentProcessId]
+        $parentName = if ($null -ne $parent) { $parent.Name } else { '<exited or unavailable>' }
+        Write-Host ('  {0} PID {1} <- {2} PID {3}' -f $p.Name,$p.ProcessId,$parentName,$p.ParentProcessId)
+    }
+    Write-Host ''
+    Write-Host 'NUCLEAR task status (read-only):' -ForegroundColor Cyan
+    Clear-TaskCache
+    foreach ($target in @($RetryProtectedTasks) + @($TaskTargets | Where-Object {
+        $_.Path -like '\Microsoft\Windows\WindowsAI\*' -and $_.Name -notin $RetryProtectedTasks.Name
+    }) + @($ProtectedTaskNotes | Where-Object Name -eq 'PolicyConfiguration')) {
+        $task = Get-TaskOrNull -Path $target.Path -Name $target.Name
+        if ($null -ne $task) {
+            Write-Host ('  {0}{1}: Enabled={2}; State={3}' -f $target.Path,$target.Name,$task.Settings.Enabled,$task.State)
+        } else { Write-Host ('  {0}{1}: not installed' -f $target.Path,$target.Name) }
+    }
+    Write-Host 'NUCLEAR policy / template status (read-only):' -ForegroundColor Cyan
+    foreach ($target in @(Get-ApplicableRegistryTargets | Where-Object {
+        $_.Name -in @('DisableSearch','LetAppsRunInBackground','AllowNewsAndInterests','IsResumeAllowed','EnableCdp','EnableMmx','DisableClickToDo','DisableSettingsAgent','BackgroundModeEnabled','StartupBoostEnabled','RtkAudUService','Start')
+    })) {
+        $actual = Get-RegistryValueState -Path $target.Path -Name $target.Name
+        $value = if ($actual.ValueExists) { [string]$actual.Value } else { '<not present>' }
+        Write-Host ('  {0}\{1}: {2}' -f $target.Path,$target.Name,$value)
+    }
+    Write-Host 'Temporary SYSTEM helper task check (read-only):' -ForegroundColor Cyan
+    $helpers = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -like 'G15-Debloat-System-*' })
+    if ($helpers.Count -eq 0) { Write-Host '  No temporary SYSTEM helpers found.' -ForegroundColor Green }
+    else { $helpers | Select-Object TaskName,State | Format-Table -AutoSize; Write-Warning 'Review any remaining exact helper task after a previous interrupted run.' }
+    Write-Host 'Undervolt startup task (read-only):' -ForegroundColor Cyan
+    $uv = Get-ScheduledTask -TaskName 'GPU-Undervolt-Startup' -TaskPath '\' -ErrorAction SilentlyContinue
+    if ($null -ne $uv) {
+        Get-ScheduledTaskInfo -InputObject $uv | Select-Object LastRunTime, LastTaskResult, NumberOfMissedRuns | Format-List
+    } else { Write-Warning 'GPU-Undervolt-Startup not found; this debloat does not create or alter it.' }
     Write-Host 'Power requests:' -ForegroundColor Cyan
     & powercfg.exe /requests
 
@@ -1073,6 +1321,216 @@ foreach ($target in $LegacyRestoreTaskTargets) {
     }
 }
 # END v1.4.2-audit
+
+
+# ============================================================================
+# AUDIT-BASED ADDITIONS v1.4.3-audit - 2026-12-18
+# Source: 20261218-020533-619-52a10c18.zip, captured 02:05 UTC.
+# Every original line and existing target is preserved. The small new engine
+# branches above are exclusive to the new Office and Realtek operations.
+# No additional service, task, registry target, or unrelated policy changed.
+#
+# Resume: use the current-account preference, not destructive SystemApps
+# removal or unsupported PolicyManager edits. The Settings toggle is documented
+# at https://support.microsoft.com/en-us/windows/apps/phonelink/cross-device-resume-feature
+# The registry mapping is independently reported at
+# https://www.elevenforum.com/t/enable-or-disable-resume-app-from-device-and-continue-on-windows-11-pc.29671/
+# The process may still launch; do not claim 61 MB of guaranteed savings.
+#
+# SearchHost spawned the six WebView2 processes. Disable web suggestions only;
+# no SearchHost, WebView2, SearchIndexer, WSearch or indexing state mutation.
+# Windows 11 Home/Pro registry workaround is reported at
+# https://www.windowscentral.com/microsoft/windows-11/how-to-stop-internet-results-in-search-for-windows-11
+# This is the same intended web-suggestion opt-out as the reviewed O&O choice;
+# Microsoft documents the policy's File Explorer suggestion behavior separately.
+# It may not prevent WebView2 from starting; retain its security updates.
+#
+# Office: user explicitly approved Manual (not Disabled) on 2026-12-18.
+# Do not stop an active ClickToRunSvc; existing Office update tasks remain.
+# Check that Office starts and updates properly after reboot; revert if not.
+#
+# Realtek: user explicitly approved disabling only startup entry RtkAudUService.
+# Journal exact prior value/type; remove that single Run value, and restore it
+# on rollback. Validate the audited Realtek background command before removal.
+# No audio service, driver, scheduled task, process killing or ACL edits.
+# Jack detection, audio enhancements or audio-console behavior may change.
+#
+# NVIDIA: exact root task names from current audit. NVIDIA services, drivers and
+# GPU settings stay unchanged. New GUIDs after reinstall are not auto-targeted.
+# The user must check for driver and app security updates manually.
+# All new changes run through existing preview, schema-2 journaling, verified
+# apply, independent rollback and RestoreLatest/RestoreFrom. No resident watcher.
+# ============================================================================
+$ScriptVersion = '1.4.3-audit'
+
+$DecemberOfficeService = [pscustomobject]@{
+    Name='ClickToRunSvc'; StartupType='Manual'
+    Reason='User-approved manual Office Click-to-Run startup; preserve current running state. Office may start it on demand; verify launch and updates.'
+}
+$AllServiceTargets += $DecemberOfficeService
+$ServiceTargets += $DecemberOfficeService
+
+$TaskTargets += @(
+    [pscustomobject]@{ Path='\'; Name='NvDriverUpdateCheckDaily_{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}'; Reason='Disable scheduled NVIDIA driver update checks; keep manual driver updates and security fixes current.' },
+    [pscustomobject]@{ Path='\'; Name='NVIDIA App SelfUpdate_{B2FE1952-0186-46C3-BAEC-A80AA35AC5B8}'; Reason='Disable scheduled NVIDIA App self-update; keep NVIDIA App updated manually.' }
+)
+
+$RegistryTargets += @(
+    [pscustomobject]@{
+        Path='HKCU:\Software\Microsoft\Windows\CurrentVersion\CrossDeviceResume\Configuration'
+        Name='IsResumeAllowed'; Type='DWord'; Value=0; Editions='All'; MinBuild=26100
+        Reason='Disable the current user Resume preference. No file removal; process may still launch.'
+    },
+    [pscustomobject]@{
+        Path='HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer'
+        Name='DisableSearchBoxSuggestions'; Type='DWord'; Value=1; Editions='All'; MinBuild=22000
+        Reason='Suppress Windows Search web suggestions using the reported Windows 11 registry workaround; File Explorer recent suggestions may also be lost. Keep Search/WebView2 installed.'
+    },
+    [pscustomobject]@{
+        Path='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+        Name='RtkAudUService'; Type='Remove'; Value='REMOVE RUN VALUE'; Editions='All'; MinBuild=0
+        Reason='Remove only the audited Realtek login startup command after validating it. Keep its audio service and driver. Verify jack detection and audio console after reboot.'
+    }
+)
+# END 2026-12-18 AUDIT ADDITIONS
+
+
+# ============================================================================
+# NUCLEAR v2.0.0 base - 2026-12-19
+# Extends v1.4.3-audit without discarding existing settings or schema-2 journals.
+# The latest audit showed WSearch/DiagTrack/CDPSvc already disabled; the Search
+# UI, resume host, Realtek drivers and some maintenance tasks were still present.
+# These extra targets are intentionally feature-sacrificing, not proven watt saves.
+#
+# Microsoft references:
+# https://learn.microsoft.com/windows/client-management/mdm/policy-csp-search#disablesearch
+# https://learn.microsoft.com/windows/client-management/mdm/policy-csp-newsandinterests
+# https://learn.microsoft.com/windows/client-management/mdm/policy-csp-privacy#letappsruninbackground
+# https://learn.microsoft.com/windows/application-management/per-user-services-in-windows
+# https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai
+# https://learn.microsoft.com/deployedge/microsoft-edge-policies/backgroundmodeenabled
+# https://learn.microsoft.com/deployedge/microsoft-edge-browser-policies/startupboostenabled
+# https://chromeenterprise.google/policies/background-mode-enabled/
+#
+# Deliberate exclusions: PIEServiceNew is Intel PROSet/Wireless, not proven
+# telemetry-only. Preserve it, Realtek Audio Universal Service and Intel IPF.
+# SearchHost and WebView2 will not be renamed, deleted or forcibly blocked.
+# TextInputHost, WindowsPackageManagerServer and shell components are retained.
+# Do NOT disable security, updates, account sign-in or scheduled-task engine.
+# ============================================================================
+
+$ScriptVersion = '2.2.0-nuclear'
+
+$NuclearServiceAdditions = @(
+    [pscustomobject]@{ Name='WSearch'; StartupType='Disabled'; Reason='Disable indexing completely; Explorer file search may be much slower.' },
+    [pscustomobject]@{ Name='SysMain'; StartupType='Disabled'; Reason='Disable optional prefetch/background application optimization; cold app launches can be slower.' },
+    [pscustomobject]@{ Name='Spooler'; StartupType='Disabled'; Reason='Disable all printing, including virtual PDF printers.' },
+    [pscustomobject]@{ Name='PrintNotify'; StartupType='Disabled'; Reason='Disable optional printer extensions and notifications.' },
+    [pscustomobject]@{ Name='Fax'; StartupType='Disabled'; Reason='Disable fax service.' },
+    [pscustomobject]@{ Name='XboxGipSvc'; StartupType='Disabled'; Reason='Disable Xbox accessory management; Xbox controller accessories/settings may fail.' },
+    [pscustomobject]@{ Name='XblAuthManager'; StartupType='Disabled'; Reason='Disable Xbox Live authentication; Xbox/Game Pass sign-in may fail.' },
+    [pscustomobject]@{ Name='XblGameSave'; StartupType='Disabled'; Reason='Disable Xbox cloud game saves.' },
+    [pscustomobject]@{ Name='XboxNetApiSvc'; StartupType='Disabled'; Reason='Disable Xbox Live networking integration; Xbox multiplayer may fail.' },
+    [pscustomobject]@{ Name='lfsvc'; StartupType='Disabled'; Reason='Disable geolocation; location-based apps, automatic timezone and Find My Device location may be affected.' },
+    [pscustomobject]@{ Name='SSDPSRV'; StartupType='Disabled'; Reason='Disable SSDP discovery; DLNA and UPnP device discovery unavailable.' },
+    [pscustomobject]@{ Name='upnphost'; StartupType='Disabled'; Reason='Disable UPnP hosting; device auto-discovery/hosting may fail.' },
+    [pscustomobject]@{ Name='AJRouter'; StartupType='Disabled'; Reason='Disable AllJoyn device discovery/routing.' },
+    [pscustomobject]@{ Name='WalletService'; StartupType='Disabled'; Reason='Disable wallet-related features.' },
+    [pscustomobject]@{ Name='RemoteRegistry'; StartupType='Disabled'; Reason='Disable remote registry administration; local registry tools remain.' },
+    [pscustomobject]@{ Name='PeerDistSvc'; StartupType='Disabled'; Reason='Disable BranchCache content caching; enterprise branch caching unavailable.' },
+    [pscustomobject]@{ Name='SEMgrSvc'; StartupType='Disabled'; Reason='Disable optional NFC payment/secure-element features.' }
+)
+# Do not duplicate existing targets; older journals still match exact names.
+foreach ($target in $NuclearServiceAdditions) {
+    if ($AllServiceTargets.Name -notcontains $target.Name) {
+        $AllServiceTargets += $target
+        $ServiceTargets += $target
+    }
+}
+
+# Attempt these exact previously protected tasks through Task Scheduler.
+# v2.2.0 adds the allowlisted temporary SYSTEM fallback; no permission changes.
+$RetryProtectedTasks = @(
+    [pscustomobject]@{ Path='\Microsoft\Windows\UsageAndQualityInsights\'; Name='UsageAndQualityInsights-MaintenanceTask'; Reason='Stop optional usage/quality insights maintenance (admin first; temporary SYSTEM retry on Access Denied).' },
+    [pscustomobject]@{ Path='\Microsoft\Windows\WindowsAI\ClickToDo\'; Name='ModelCachingLimit'; Reason='Stop optional Click to Do model cache limit maintenance (admin first; temporary SYSTEM retry on Access Denied).' },
+    [pscustomobject]@{ Path='\Microsoft\Windows\WindowsAI\ClickToDo\'; Name='ModelCachingUpdate'; Reason='Stop optional Click to Do model cache updates (admin first; temporary SYSTEM retry on Access Denied).' }
+)
+$ProtectedTaskNotes = @($ProtectedTaskNotes | Where-Object {
+    $note = $_
+    @($RetryProtectedTasks | Where-Object { $_.Path -eq $note.Path -and $_.Name -eq $note.Name }).Count -eq 0
+})
+$TaskTargets += $RetryProtectedTasks
+$TaskTargets += @(
+    [pscustomobject]@{ Path='\Microsoft\Windows\WindowsAI\ClickToDo\'; Name='ModelCachingIdle'; Reason='Prevent idle AI model caching if re-enabled by an update.' },
+    [pscustomobject]@{ Path='\Microsoft\Windows\WindowsAI\Settings\'; Name='InitialConfiguration'; Reason='Disable optional Windows Settings AI initialization; natural-language AI settings search may be unavailable. Admin first, SYSTEM retry on Access Denied.' },
+    [pscustomobject]@{ Path='\Microsoft\Windows\UPnP\'; Name='UPnPHostConfig'; Reason='Prevent optional UPnP host setup; UPnP discovery unavailable.' },
+    [pscustomobject]@{ Path='\Microsoft\Windows\Work Folders\'; Name='Work Folders Logon Synchronization'; Reason='Prevent enterprise Work Folders login synchronization.' },
+    [pscustomobject]@{ Path='\Microsoft\Windows\Work Folders\'; Name='Work Folders Maintenance Work'; Reason='Disable enterprise Work Folders maintenance.' },
+    [pscustomobject]@{ Path='\Microsoft\XblGameSave\'; Name='XblGameSaveTask'; Reason='Prevent Xbox Live game-save background task.' }
+)
+# Recall PolicyConfiguration intentionally retained: it applies existing opt-out.
+$ProtectedTaskNotes += [pscustomobject]@{ Path='\Microsoft\Windows\WindowsAI\Recall\'; Name='PolicyConfiguration'; Reason='Keep Recall policy enforcement. Do not change existing snapshot-related opt-out.' }
+
+# Stable per-user service templates: absent templates are skipped; current
+# instances may remain until sign-out/reboot. Normal clipboard copy/paste,
+# basic keyboard/IME, Bluetooth pairing and capture infrastructure stay intact.
+$NuclearTemplates = @(
+    [pscustomobject]@{ Name='CDPUserSvc'; Reason='Disable cross-device background platform and nearby/resume experiences.' },
+    [pscustomobject]@{ Name='OneSyncSvc'; Reason='Disable background personal mail/calendar/contact synchronization.' },
+    [pscustomobject]@{ Name='MessagingService'; Reason='Disable SMS messaging integration.' },
+    [pscustomobject]@{ Name='PimIndexMaintenanceSvc'; Reason='Disable contacts index maintenance; contact search and related apps may fail.' },
+    [pscustomobject]@{ Name='UnistoreSvc'; Reason='Disable personal-data store service; packaged mail/calendar/contact apps may fail.' },
+    [pscustomobject]@{ Name='UserDataSvc'; Reason='Disable personal-data access service; packaged mail/calendar/contact apps may fail.' },
+    [pscustomobject]@{ Name='BcastDVRUserService'; Reason='Disable Xbox Game Bar recording/broadcast user service.' },
+    [pscustomobject]@{ Name='PrintWorkflowUserSvc'; Reason='Disable per-user printing workflow.' }
+)
+foreach ($template in $NuclearTemplates) {
+    $RegistryTargets += [pscustomobject]@{
+        Path=('HKLM:\SYSTEM\CurrentControlSet\Services\' + $template.Name)
+        Name='Start'; Type='DWord'; Value=4; Editions='All'; MinBuild=0
+        Reason=$template.Reason
+    }
+}
+$RegistryTargets += @(
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search'; Name='DisableSearch'; Type='DWord'; Value=1; Editions='Business'; MinBuild=22621; Reason='Fully disable the Search UI (including Win+S and Start type-to-search). Does not remove system apps.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search'; Name='EnableDynamicContentInWSB'; Type='DWord'; Value=0; Editions='Business'; MinBuild=22621; Reason='Disable Search highlights/promotional content.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Dsh'; Name='AllowNewsAndInterests'; Type='DWord'; Value=0; Editions='Business'; MinBuild=22000; Reason='Disable Widgets and news/weather board.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'; Name='LetAppsRunInBackground'; Type='DWord'; Value=2; Editions='Business'; MinBuild=22000; Reason='Force-deny background execution as the default for Windows packaged apps. Notifications/sync may fail; explicit per-app policies can override it.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Name='EnableMmx'; Type='DWord'; Value=0; Editions='Business'; MinBuild=0; Reason='Disable Phone-PC linking; linked phones may need re-pairing after rollback.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Name='AllowCrossDeviceClipboard'; Type='DWord'; Value=0; Editions='Business'; MinBuild=0; Reason='Disable cloud clipboard synchronization.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Name='AllowClipboardHistory'; Type='DWord'; Value=0; Editions='Business'; MinBuild=0; Reason='Disable clipboard history, keep normal copy/paste.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; Name='DisableClickToDo'; Type='DWord'; Value=1; Editions='Business'; MinBuild=26100; Reason='Suppress Click to Do; support depends on build/hardware.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; Name='DisableSettingsAgent'; Type='DWord'; Value=1; Editions='Enterprise'; MinBuild=26100; Reason='Disable Settings AI agent where supported. Existing Pro/Home value is retained.' },
+    [pscustomobject]@{ Path='HKCU:\System\GameConfigStore'; Name='GameDVR_Enabled'; Type='DWord'; Value=0; Editions='All'; MinBuild=22000; Reason='Disable Game DVR recording for the current user.' },
+    [pscustomobject]@{ Path='HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR'; Name='AppCaptureEnabled'; Type='DWord'; Value=0; Editions='All'; MinBuild=22000; Reason='Disable background game capture for the current user.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name='BackgroundModeEnabled'; Type='DWord'; Value=0; Editions='All'; MinBuild=0; Reason='Prevent Edge browser background mode; WebView2 runtime remains intact.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name='StartupBoostEnabled'; Type='DWord'; Value=0; Editions='All'; MinBuild=0; Reason='Prevent Edge browser startup boost/preload.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Google\Chrome'; Name='BackgroundModeEnabled'; Type='DWord'; Value=0; Editions='All'; MinBuild=0; Reason='Prevent Chrome background mode after its last window is closed.' }
+)
+
+# Additional browser and optional shell consumer suppression; journaled normally.
+$RegistryTargets += @(
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name='HubsSidebarEnabled'; Type='DWord'; Value=0; Editions='All'; MinBuild=0; Reason='Disable Edge sidebar and its embedded experiences.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name='EdgeShoppingAssistantEnabled'; Type='DWord'; Value=0; Editions='All'; MinBuild=0; Reason='Disable Edge shopping assistant.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name='NewTabPageContentEnabled'; Type='DWord'; Value=0; Editions='All'; MinBuild=0; Reason='Disable Edge new-tab news and feed content.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name='PersonalizationReportingEnabled'; Type='DWord'; Value=0; Editions='All'; MinBuild=0; Reason='Disable Edge personalization reporting.' },
+    [pscustomobject]@{ Path='HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Chat'; Name='ChatIcon'; Type='DWord'; Value=3; Editions='Business'; MinBuild=22000; Reason='Disable legacy Windows Chat taskbar integration where supported.' },
+    [pscustomobject]@{ Path='HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot'; Name='TurnOffWindowsCopilot'; Type='DWord'; Value=1; Editions='Business'; MinBuild=22000; Reason='Disable legacy Windows Copilot integration where supported; standalone Copilot app may remain.' },
+    [pscustomobject]@{ Path='HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name='TaskbarDa'; Type='DWord'; Value=0; Editions='All'; MinBuild=22000; Reason='Hide Widgets taskbar entry; existing machine policy controls feature availability.' },
+    [pscustomobject]@{ Path='HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name='TaskbarMn'; Type='DWord'; Value=0; Editions='All'; MinBuild=22000; Reason='Hide legacy Chat taskbar entry where supported.' }
+)
+# END NUCLEAR PROFILE
+
+# Fail fast on duplicate exact targets (keeps restore-journal allowlists unambiguous).
+foreach ($group in @($AllServiceTargets | Group-Object Name | Where-Object Count -gt 1)) {
+    throw "Duplicate service target: $($group.Name)"
+}
+foreach ($group in @(@($TaskTargets) + @($LegacyRestoreTaskTargets) | Group-Object -Property { $_.Path + '|' + $_.Name } | Where-Object Count -gt 1)) {
+    throw "Duplicate task/legacy target: $($group.Name)"
+}
+foreach ($group in @($RegistryTargets | Group-Object -Property { $_.Path + '|' + $_.Name } | Where-Object Count -gt 1)) {
+    throw "Duplicate registry target: $($group.Name)"
+}
 
 try {
     if (-not [Environment]::Is64BitProcess) { throw 'Use 64-bit Windows PowerShell for the native registry and services.' }

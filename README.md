@@ -8,7 +8,7 @@ Power-saving configuration for the Dell G15 5530 with an Intel Core i5-13450HX.
 
 The main idea about this whole power saving stuff is to keep your CPU as close to true idle, nothing unnecessary running, no polling, hell I went as far as changing to UTC just to reduce once CPU compute to add time from UTC to my time zone. Essentially going nuclear on everything, ie, to lobotomize your PC. This really helped me to get better FPS while gaming by reducing CPU bottleneck (caused by interrupts and random bs spying on me) and, but most importantly, excellent thermals and battery life. Kinda sad that now I lost a room heater tho XD
 
-This has been an 8 month journey fighting Windows, Nvidia and Intel back and forth till I won (Windows updates still manage to derail my efforts so run the power battery and debloat after every update in the said order). So I wouldn't expect anyone just running the CTT/Raphire/my scripts to reach my level of effeciency. Always use a trusted LLM or maybe someone who knows what things do if you're stuck with what you're doing.
+This has been a journey a year long fighting Windows, Nvidia and Intel back and forth till I won (Windows updates still manage to derail my efforts so run the power battery and debloat after every update in the said order). So I wouldn't expect anyone just running the CTT/Raphire/my scripts to reach my level of effeciency. Always use a trusted LLM or maybe someone who knows what things do if you're stuck with what you're doing.
 
 Running only the power optimization won't help you if there are background tasks (telemetry and other bs) who keep polling the CPU and keep it running at higher clockspeeds, so first I'd recomend disabling almost all non essential services and turning on airplane mode. If you're using BitLocker, disable it while running the CTT/Raphire, the benifits are little, it helps your SSD be safe by encrypting it if your laptop gets stolen but tbf as a student, the last thing I'd worried about is encrypting my NVMe when my laptop is missing (rip wallet). But disabling BitLocker might cause a bit of trouble in zipping huge files.
 
@@ -20,76 +20,40 @@ PS. For those who say "Just use Linux bro", I tried using debloated CachyOS + LX
 
 ## Layout
 
-- **`Power/`**: the daily low-power plan (`G15-Power-Optimization.ps1`) and the
-  Windows "Best power efficiency" toggle (`Battery-Mode-Optimization.ps1`).
-  Read [`Power/Power-Optimization-Guide.md`](Power/Power-Optimization-Guide.md)
-  for the reasoning behind every setting before you touch anything.
-- **`Debloat/`**: read-only system audit and a small, reversible debloat script.
-  Read [`Debloat/Debloat.md`](Debloat/Debloat.md) before running it.
+- **`Start-G15.cmd`**: double-click this to open the admin launcher. Choose **1** for read-only audit, **2** for full optimization (O&O → CTT → Raphire → Debloat → Power → Battery → Final), or **3** for quick optimization (Power → Battery → Final). Full mode offers an optional restart.
+- **`O&O/`, `CTT/`, `Raphire/`**: pinned third-party utilities, saved configurations and their automated launch scripts for full mode.
+- **`Power/`**: the daily low-power plan (`G15-Power-Optimization.ps1`) and the Windows "Best power efficiency" toggle (`Battery-Mode-Optimization.ps1`). Read [`Power/Power-Optimization-Guide.md`](Power/Power-Optimization-Guide.md) for the reasoning behind every setting before you touch anything.
+- **`Debloat/`**: read-only system audit and a reversible debloat script. Read [`Debloat/Debloat.md`](Debloat/Debloat.md) before running it.
+- **`Final/`**: final visual, AI-service and Storage Sense tweaks (`G15-PostDebloat-Final.ps1`) and a read-only checker.
 
-## Power: apply the daily plan
+## Run the optimization toolkit
 
-Open **PowerShell as Administrator** and run:
+Extract the repository and double-click **`Start-G15.cmd`**, then accept the Administrator prompt and choose a mode:
+
+- **1 — Audit dump**: read-only.
+- **2 — Full optimization**: O&O → CTT → Raphire → Debloat → Power → Battery → Final; optional restart.
+- **3 — Quick optimization**: Power → Battery → Final.
+
+Or start the same menu from **PowerShell as Administrator** in the extracted repository root:
 
 ```powershell
-Set-Location "C:\code\dell-g15-power-optimizer\Power"
+Set-Location "C:\code\dell-g15-power-optimizer"
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-.\G15-Power-Optimization.ps1 -Apply
+.\Start-G15.ps1
 ```
 
-Preview changes first without applying them:
+## Measured power draw (r14, battery) without the mouse
 
-```powershell
-.\G15-Power-Optimization.ps1 -Preview
-```
-
-Restore the previous configuration:
-
-```powershell
-.\G15-Power-Optimization.ps1 -RestoreLatest
-```
-
-Diagnostics:
-
-```powershell
-.\G15-Power-Optimization.ps1 -Diagnose
-```
-
-## Power: apply the plan *and* battery-optimizing mode together
-
-`G15-Power-Optimization.ps1 -Apply` resets Windows' power mode to
-neutral/Balanced as part of applying, so you also want Windows' "Best
-power efficiency" mode active to get the best results, run `Battery-Mode-Optimization.ps1`
-**after** it, not before:
-
-```powershell
-Set-Location "C:\code\dell-g15-power-optimizer\Power"
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-
-.\G15-Power-Optimization.ps1 -Apply
-.\Battery-Mode-Optimization.ps1
-```
-
-Or just run `Run-Power-Optimization.ps1`, which does both steps in the
-correct order:
-
-```powershell
-Set-Location "C:\code\dell-g15-power-optimizer\Power"
-.\Run-Power-Optimization.ps1
-```
-
-## Measured power draw (r14, battery)
-
-* 3.3w avg idle / 3.1w lows (pdf reading)
-* 2.8w avg on battery overall (pdf reading)
+* 3.3-3.4w avg idle / 3.086w lows (pdf reading) (Offline, 0 brightness) Dec 2026
+* 2.8w avg on battery overall (pdf reading, 0 brightness, offline)
 
 The next 3 are AC only benchmarks, will be lower on battery, I haven't tested it out yet.
 * 13.5w avg on Google Meet
-* 8.5w on 1080p fullscreen YouTube
-* 5.9-6w YouTube background play while reading a PDF in browser (Helium)
+* 8.3w mins with 8.5-8.6w on 1080p fullscreen YouTube (full brightness) Dec 2026
+* 5.9-6w avg YouTube background play while reading a PDF in browser (Helium)
 
 For the best battery experience, remove the mouse. Using one can push power
-usage up to 8-9w while navigating. See
+usage up to 8-9w while navigating. Stick to keyboard navigation. See
 [`Power/Power-Optimization-Guide.md`](Power/Power-Optimization-Guide.md)
 for the full breakdown of settings and measurement conditions.
 
@@ -101,6 +65,27 @@ there's no more headroom to optimize. If you want to change something
 anyway, run HWiNFO tests first and measure before and after; don't tweak
 based on theory alone, "1 test worth a 1000 theory aah". Windows and Intel
 is weird.
+
+Well that was a lie, 23 Dec 2026. "The bare minimum for anyone to use" has 
+been officially achieved, In this journey, I was satisfied with the overall results
+I observed over multiple tasks I do on my pc. I got better thermals and 
+better battery life ie., lower power usage on AC and DC across all the tasks I
+do over the day. 
+If you in any case, want more performance, you can set the CPU EPP to 0
+giving you the full responsiveness but I personally do not recomend you
+switching the maximum CPU util from 99 to 100, the turbo boost isn't worth
+it. You can also go from passive cooling to active (for the fans) and change the 
+CPU thermal throttle limit to 100c if you have previously limited it in the bios,
+mines at 85c. 
+
+Moving forward, I'll add more benchmarks for the power usage. I don't feel 
+there's anything truly left to besides making the UI better than a powershell 
+input (although I like the philosopy of it).
+Now what you should do is, which I recomend is, do the quick optimization 
+once a week and full optimization everytime you hit a windows update or once
+a month.
+That said, thank you for this wonderful journey togther traveller. 
+
 
 ## Debloat
 

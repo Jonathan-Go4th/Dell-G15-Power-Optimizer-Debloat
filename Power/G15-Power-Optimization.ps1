@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 Dell G15 5530 / Intel Core i5-13450HX
-Daily low-power + race-to-idle policy, revision 2026-12-08-r14
+Daily low-power + race-to-idle policy, revision 2026-12-21-r14.1
 
 Design goals
 ------------
@@ -33,6 +33,8 @@ Important choices
   operational states, and such a cap can lengthen I/O bursts.
 * PCIe ASPM is a policy request only. Firmware/device support decides whether L1 and
   deeper link states are actually reached.
+* Intel AX201 Auto SMPS (driver setting) is applied only if needed; the previous
+  value is backed up for rollback. Changing it may briefly restart Wi-Fi.
 
 This script does not change BIOS, registry security settings, services, scheduled
 tasks, Windows Update, WSL, Hyper-V, Docker, hibernation, display brightness, refresh
@@ -224,6 +226,27 @@ function Resolve-BaseScheme {
     return $balanced
 }
 
+# Intel AX201 only; a persistent driver setting, independent of the power plan.
+function Get-Ax201Smps {
+    $p = @(Get-NetAdapterAdvancedProperty -InterfaceDescription 'Intel(R) Wi-Fi 6 AX201 160MHz' -DisplayName 'MIMO Power Save Mode' -ErrorAction Stop)
+    if ($p.Count -ne 1 -or @($p[0].RegistryValue).Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$p[0].RegistryValue[0])) {
+        throw 'Cannot uniquely identify and back up the AX201 SMPS setting.'
+    }
+    return $p[0]
+}
+
+function Restore-Ax201Smps {
+    param([string]$PreviousValue)
+    $p = Get-Ax201Smps
+    if ([string]$p.RegistryValue[0] -ne $PreviousValue) {
+        Set-NetAdapterAdvancedProperty -InputObject $p -RegistryValue $PreviousValue -ErrorAction Stop
+    }
+    $p = Get-Ax201Smps
+    if ([string]$p.RegistryValue[0] -ne $PreviousValue) {
+        throw 'AX201 SMPS rollback failed verification.'
+    }
+}
+
 function Get-ProcessCpuSnapshot {
     $snapshot = @{}
     foreach ($process in Get-Process) {
@@ -404,6 +427,10 @@ if ($RestoreFrom) {
         }
     }
 
+    if ($state.PSObject.Properties['PreviousWifiSmps'] -and $null -ne $state.PreviousWifiSmps) {
+        Restore-Ax201Smps -PreviousValue $state.PreviousWifiSmps
+    }
+
     # Delete only the exact managed plan from this state file, and only after
     # another plan is active. This prevents duplicate managed plans accumulating.
     if ($managedGuid -ne $previousGuid -and (Test-PowerSchemeExists $managedGuid)) {
@@ -547,6 +574,7 @@ foreach ($row in $rows) {
 
 if ($Preview) {
     Write-Host ''
+    Write-Host 'Intel AX201 MIMO Power Save Mode: Auto SMPS (only if needed).'
     Write-Host 'PREVIEW ONLY. Nothing was changed.' -ForegroundColor Yellow
     Write-Host ("Apply with: & `"{0}`" -Apply" -f $PSCommandPath) -ForegroundColor Cyan
     return
@@ -567,7 +595,7 @@ Invoke-PowerCfg -Arguments @('/export', $previousExport, $previousGuid) | Out-Nu
 Invoke-PowerCfg -Arguments @('/export', $sourceExport, $baseGuid) | Out-Null
 
 $state = [pscustomobject]@{
-    Revision = '2026-12-07-r14-device-idle-performance-trial'
+    Revision = '2026-12-21-r14.1-wifi-smps'
     PreviousGuid = $previousGuid
     BaseGuid = $baseGuid
     NewGuid = $newGuid
@@ -576,6 +604,7 @@ $state = [pscustomobject]@{
     RequestedEppAC = $EppAC
     RequestedEppDC = $EppDC
     AppliedSettings = @($supportedRows.ToArray())
+    PreviousWifiSmps = $null
     Status = 'Preparing'
     CreatedUtc = (Get-Date).ToUniversalTime().ToString('o')
 }
@@ -648,6 +677,27 @@ try {
         throw 'A critical value changed after activation. The plan is being rolled back instead of repeatedly forcing it.'
     }
 
+    # One-time, idempotent AX201 driver change; journal before writing.
+    $smps = $null
+    try { $smps = Get-Ax201Smps }
+    catch { Write-Warning ('SKIP AX201 SMPS: ' + $_.Exception.Message) }
+    if ($null -ne $smps) {
+        if ([string]$smps.RegistryValue[0] -eq '0' -and $smps.DisplayValue -eq 'Auto SMPS') {
+            Write-Host 'AX201 Auto SMPS already configured; no adapter restart.'
+        }
+        else {
+            $state.PreviousWifiSmps = [string]$smps.RegistryValue[0]
+            $state | Export-Clixml -LiteralPath $stateFile
+            Write-Warning 'Setting Auto SMPS; Wi-Fi may briefly disconnect.'
+            Set-NetAdapterAdvancedProperty -InputObject $smps -DisplayValue 'Auto SMPS' -ErrorAction Stop
+            $smps = Get-Ax201Smps
+            if ([string]$smps.RegistryValue[0] -ne '0' -or $smps.DisplayValue -ne 'Auto SMPS') {
+                throw 'AX201 Auto SMPS failed verification.'
+            }
+            Write-Host 'AX201 Auto SMPS applied and verified.' -ForegroundColor Green
+        }
+    }
+
     $state.Status = 'Applied'
     $state | Export-Clixml -LiteralPath $stateFile
     (Invoke-PowerCfg -Arguments @('/qh', $newGuid)).Text |
@@ -667,6 +717,10 @@ try {
 }
 catch {
     $failure = $_
+    if ($null -ne $state.PreviousWifiSmps) {
+        try { Restore-Ax201Smps -PreviousValue $state.PreviousWifiSmps }
+        catch { Write-Warning ('AX201 SMPS rollback failed: ' + $_.Exception.Message) }
+    }
     try {
         Invoke-PowerCfg -Arguments @('/setactive', $previousGuid) | Out-Null
     }
