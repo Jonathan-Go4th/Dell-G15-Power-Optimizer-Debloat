@@ -1,3 +1,4 @@
+run-name: Prepare ${{ github.ref_name }} public release
 name: Draft toolkit release
 
 on:
