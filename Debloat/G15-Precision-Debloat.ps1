@@ -53,6 +53,14 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Apply')]
     [switch]$Apply,
 
+    [Parameter(ParameterSetName = 'Apply')]
+    [Parameter(ParameterSetName = 'Preview')]
+    [switch]$KeepOutlook,
+
+    [Parameter(ParameterSetName = 'Apply')]
+    [Parameter(ParameterSetName = 'Preview')]
+    [switch]$KeepLockScreen,
+
     [Parameter(Mandatory, ParameterSetName = 'Diagnose')]
     [switch]$Diagnose,
 
@@ -206,11 +214,52 @@ function Get-CurrentUserSid {
     return [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 }
 
+# Preservation affects only new Apply/Preview plans; original restore allowlists
+# remain intact for both historical and newly written journals.
+function Get-RunServiceTargets {
+    foreach ($target in $ServiceTargets) {
+        if ($KeepOutlook -and $target.Name -in @('WSearch','ClickToRunSvc')) { continue }
+        $target
+    }
+}
+
+function Get-RunTaskTargets {
+    foreach ($target in $TaskTargets) {
+        if ($KeepOutlook -and $target.Path -eq '\Microsoft\Office\' -and
+            $target.Name -in @('Office Actions Server','Office Background Push Maintenance','Office Performance Monitor')) { continue }
+        $target
+    }
+}
+
+function Test-PreservedRegistryTarget($Target) {
+    if ($KeepOutlook) {
+        if ($Target.Name -eq 'Start' -and $Target.Path -in @(
+            'HKLM:\SYSTEM\CurrentControlSet\Services\OneSyncSvc',
+            'HKLM:\SYSTEM\CurrentControlSet\Services\PimIndexMaintenanceSvc',
+            'HKLM:\SYSTEM\CurrentControlSet\Services\UnistoreSvc',
+            'HKLM:\SYSTEM\CurrentControlSet\Services\UserDataSvc')) { return $true }
+        if ($Target.Path -eq 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' -and
+            $Target.Name -eq 'LetAppsRunInBackground') { return $true }
+        if ($Target.Path -eq 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' -and
+            $Target.Name -eq 'DisableSearch') { return $true }
+    }
+    if ($KeepOutlook -or $KeepLockScreen) {
+        if ($Target.Path -eq 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications' -and
+            $Target.Name -eq 'ToastEnabled') { return $true }
+        if ($Target.Path -eq 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\PushNotifications' -and
+            $Target.Name -eq 'NoToastApplicationNotification') { return $true }
+        if ($Target.Path -eq 'HKLM:\SYSTEM\CurrentControlSet\Services\WpnUserService' -and
+            $Target.Name -eq 'Start') { return $true }
+    }
+    return $false
+}
+
 function Get-ApplicableRegistryTargets {
     $windows = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $business = $windows.EditionID -match '^(Professional|Enterprise|Education|IoTEnterprise)'
     $enterprise = $windows.EditionID -match '^(Enterprise|Education|IoTEnterprise)'
     foreach ($target in $RegistryTargets) {
+        if (Test-PreservedRegistryTarget $target) { continue }
         if ($target.MinBuild -gt [int]$windows.CurrentBuildNumber) { continue }
         if ($target.Name -eq 'Start' -and $target.Path -like 'HKLM:\SYSTEM\CurrentControlSet\Services\*') {
             if (-not (Test-Path -LiteralPath $target.Path)) { continue }
@@ -328,7 +377,7 @@ function Get-PostUpdatePlan {
         throw "This policy targets G15 5530 / i5-13450HX, detected $($computer.Model), $($cpu.Name)."
     }
     $plan = New-Object System.Collections.Generic.List[object]
-    foreach ($target in $ServiceTargets) {
+    foreach ($target in @(Get-RunServiceTargets)) {
         $service = Get-Service -Name $target.Name -ErrorAction SilentlyContinue
         if ($null -eq $service) { continue }
         $mode = Get-ServiceStartupType -Name $target.Name
@@ -355,7 +404,7 @@ function Get-PostUpdatePlan {
         }
         $plan.Add([pscustomobject]@{Kind='Service'; Name=$target.Name; Before=$before; Desired=$target.StartupType})
     }
-    foreach ($target in $TaskTargets) {
+    foreach ($target in @(Get-RunTaskTargets)) {
         $task = Get-TaskOrNull -Path $target.Path -Name $target.Name
         if ($null -eq $task -or -not $task.Settings.Enabled) { continue }
         $before = [pscustomobject]@{Path=$target.Path; Name=$target.Name; Enabled=$true}
@@ -821,7 +870,9 @@ function Show-Plan {
     Write-Host "Script version : $ScriptVersion"
     Write-Host "Windows edition: $edition"
     Write-Host 'NVIDIA App     : all NVIDIA services left unchanged'
-    Write-Warning 'NUCLEAR: disables optional features including the entire Windows Search UI, Store-app background activity, sync, Widgets, recording, print/scan and location. Use Win+R or pinned apps for navigation.'
+    Write-Warning 'NUCLEAR: may disable optional features including the entire Windows Search UI, Store-app background activity, sync, Widgets, recording, print/scan and location. Use Win+R or pinned apps for navigation.'
+    if ($KeepOutlook) { Write-Host 'Preserving Outlook-related Office, indexing, sync and notification targets.' -ForegroundColor Cyan }
+    if ($KeepLockScreen) { Write-Host 'Preserving lock-screen notification targets.' -ForegroundColor Cyan }
     Write-Host 'No forced reboot. Restart once after review of the Apply results.'
 
     Write-Host ''
@@ -836,7 +887,7 @@ function Show-Plan {
         Write-Host ('  {0}: {1}/{2} -> UNCHANGED (protected)' -f $target.Name, $startup, $service.Status)
         Write-Host ('    {0}' -f $target.Reason) -ForegroundColor Yellow
     }
-    foreach ($target in $ServiceTargets) {
+    foreach ($target in @(Get-RunServiceTargets)) {
         $service = Get-Service -Name $target.Name -ErrorAction SilentlyContinue
         if ($null -eq $service) {
             Write-Host "  [not installed] $($target.Name)"
@@ -860,7 +911,7 @@ function Show-Plan {
 
     Write-Host ''
     Write-Host 'Scheduled tasks:' -ForegroundColor Cyan
-    foreach ($target in $TaskTargets) {
+    foreach ($target in @(Get-RunTaskTargets)) {
         $task = Get-TaskOrNull -Path $target.Path -Name $target.Name
         if ($null -eq $task) {
             Write-Host "  [not installed] $($target.Path)$($target.Name)"
@@ -890,6 +941,10 @@ function Show-Plan {
     }
 
     foreach ($target in $RegistryTargets) {
+        if (Test-PreservedRegistryTarget $target) {
+            Write-Host "  [preserved; unchanged] $($target.Path)\$($target.Name)"
+            continue
+        }
         if (@($applicable | Where-Object { $_.Path -eq $target.Path -and $_.Name -eq $target.Name }).Count -eq 0) {
             Write-Host "  [not applicable: edition/build/template; unchanged] $($target.Path)\$($target.Name)"
         }
@@ -923,9 +978,9 @@ function Show-Plan {
     Write-Host '  Dell thermal/power components, Realtek/Dolby audio, Bluetooth and USB'
     Write-Host '  Hyper-V, WSL, Host Network Service and virtualization networking'
     Write-Host '  Dec 18 additions: NVIDIA auto-update tasks disabled; use manual driver/App updates.'
-    Write-Host '  Office Click-to-Run startup becomes Manual; keep Office updated and test launching Office.'
+    if (!$KeepOutlook) { Write-Host '  Office Click-to-Run startup becomes Manual; keep Office updated and test launching Office.' }
     Write-Host '  Only the audited Realtek Run value is removed; driver and service retained. Test audio jack/console.'
-    Write-Host '  Search and Resume are suppressed by policy/configuration; their binaries and the WebView2 runtime remain installed.'
+    Write-Host '  Search and Resume may be suppressed by policy/configuration; their binaries and the WebView2 runtime remain installed.'
     Write-Host '  TextInputHost, touch/keyboard input, Start/Explorer, WinGet/App Installer, sign-in'
     Write-Host '  Sleep, hibernation, Task Scheduler, GPU-Undervolt-Startup, drivers and Appx packages'
     Write-Host '  Recall snapshot-related policy settings are not changed; Recall policy enforcement remains enabled.'
@@ -1419,7 +1474,7 @@ $RegistryTargets += @(
 # Do NOT disable security, updates, account sign-in or scheduled-task engine.
 # ============================================================================
 
-$ScriptVersion = '2.2.0-nuclear'
+$ScriptVersion = '2.3.0-nuclear'
 
 $NuclearServiceAdditions = @(
     [pscustomobject]@{ Name='WSearch'; StartupType='Disabled'; Reason='Disable indexing completely; Explorer file search may be much slower.' },
